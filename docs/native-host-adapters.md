@@ -406,6 +406,112 @@ once. A crash after that loses it. The host keeps the newest 64. Jobs can
 drain them too. Tests can use `testing::FakeNotifications` from the plugin,
 which acts out taps, presses and the alarms of timed notifications.
 
+### Which notification opened the app
+
+```lua
+notifications.watch_opened(function(opened)
+    -- opened.id, .source ("local" or "push"), .action?, .route?, .params, .at_ms
+end)
+```
+
+It reports the tap that started the app when it opens, then each later tap, once
+each. It needs no extra setup beyond `tap` above. The app's link handler still
+gets the route and does the navigation. Jobs can't use it.
+
+### Push messages
+
+Push uses FCM on Android and APNs on iOS. It is optional: an app that leaves it
+out links nothing from Firebase. Without it, or without its setup in the app
+(no Firebase configuration, Google Play services or push entitlement),
+`token()` gives nil, the watches stay silent and nothing fails.
+
+Invoke `perigee_ffi::platform_push!()` in the bridge, accept
+`Arc<dyn platform_push::PlatformPush>` as `push` and register the plugin with
+`NotificationsPlugin::new(notifications).with_push(Arc::new(platform_push::HostPush(push)))`,
+in the UI engine and in the job engine.
+
+```lua
+local token = ui.await(notifications.token()) -- { service = "fcm" | "apns", token }?
+notifications.watch_token(function(token) send_to_server(token) end)
+notifications.watch_messages(function()
+    ui.spawn(function()
+        for _, message in ui.await(notifications.drain_messages()) do
+            handle(message.data, message.title, message.body)
+        end
+    end)
+end)
+```
+
+- `watch_token` reports the token soon and again when it changes. `token` raises
+  `unavailable` when registration fails, for example without a network. Send the
+  token to your server on each report. It is an address, so don't log it.
+- While the app is visible and `watch_messages` is open, the pack hears each
+  message. Otherwise the host starts its push job, which calls `drain_messages`
+  and usually posts a local notification. Both read the same store.
+- The host stores a message before anyone hears of it, and returns each one at
+  most once. A crash after `drain_messages` loses it. It keeps the newest 64.
+- Values in `data` are text. Treat them as untrusted input.
+- Delivery isn't guaranteed. Use a push as a hint to sync, and sync at start too.
+- Open the watches in a scope, not inside a task.
+- Tests can use `testing::FakePush`. `receive` stores a message and says whether
+  the app or the job gets it.
+
+**Android.** Include `perigee-push` and the optional `HostPush.kt`. Set up
+Firebase with the string resources that `google-services.json` stands for, or call
+`FirebaseApp.initializeApp` with options before `install`. Under application add
+
+```xml
+<service android:name="dev.perigee.push.PerigeePushService" android:exported="false">
+    <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT"/></intent-filter>
+</service>
+```
+
+Give the push job its own slot and install both in Application.onCreate, since a
+message can start the process:
+
+```kotlin
+val jobs = AndroidJobs(this, mapOf("news" to 5570, "push" to 5571)) { job, hash, run -> /* … */ }
+val push = AndroidPush(this) { jobs.wake(Job("push", "push", "", false, 0, 0), jobHash()) }
+jobs.install()
+push.install()
+```
+
+- In `onCreate` and `onNewIntent` call `notifications.tap(intent, host)` and, if
+  that returns null, `push.tap(intent, notifications, host)`. It covers
+  notifications that Firebase showed itself. Another app can send such an
+  intent, so its `route` is as untrusted as a web link.
+- A message with a `notification` part goes straight to the tray while the app
+  isn't visible, and no job runs. Send data messages with high priority instead.
+- Firebase registers at start. To wait for consent, set the
+  `firebase_messaging_auto_init_enabled` meta-data to false and open the push
+  streams later. Leave `firebase_messaging_installation_id_enabled` off, since
+  `token` returns registration tokens.
+- If packaging reports duplicate files from the Firebase libraries, copy the
+  `resourcePackaging` excludes from [the fixture](../tests/native-host/android/module.yaml).
+- Android holds back the jobs of an app that was never opened, and FCM sends
+  nothing to an app after a force stop until the user opens it.
+
+**iOS.** Link `PerigeePush` and include `HostPush.swift`. Add the Push
+Notifications capability and the `remote-notification` background mode. Create
+one `RemotePush` during launch:
+
+```swift
+let push = RemotePush { done in
+    let job = Job(id: "push", handler: "push", input: "", network: false, intervalMs: 0, delayMs: 0)
+    jobs.wake(job, hash: jobHash, done: done)
+}
+```
+
+- Forward `didRegisterForRemoteNotificationsWithDeviceToken` to `registered`,
+  `didFailToRegisterForRemoteNotificationsWithError` to `failed` and
+  `didReceiveRemoteNotification` to `received(_:completion:)`.
+- In the notification center delegate call `notifications.tap` and, if that
+  returns nil, `push.tap(response, notifications:host:)`.
+- Send `content-available: 1`, or no job runs. iOS suspends the app after about
+  30 seconds, so give the job a deadline under 25. iOS limits how many silent
+  messages it delivers, and delivers none after the user force-quits the app.
+- iOS doesn't tell the message ID, so `id` is a new one.
+
 ### Timed notifications
 
 `schedule_frames` hands Android a timetable of notifications. It shows them at
@@ -930,6 +1036,9 @@ Jobs are persisted across reboot. Android controls timing and backoff.
 JobService requests rescheduling for retry. Failure and success both finish
 the current execution without requesting a retry. The next periodic run remains.
 
+`jobs.wake(job, hash)` runs a job now, for example for a push message. It needs a
+slot of its own. If the job already runs, one more run follows it.
+
 ### iOS
 
 Link PerigeeBackground. Enable Background Modes → Background processing,
@@ -953,3 +1062,7 @@ BGProcessingTaskRequest only sets an earliest start and network requirement.
 The OS chooses whether and when to run. There is no guaranteed interval.
 Periodic and retry requests are submitted again on completion. A retry reports
 an unsuccessful execution. Expiration signals cancellation to the worker.
+
+`jobs.wake(job, hash:done:)` runs a job now, for example for a push message. It
+needs no slot and stops after 25 seconds. If the job already runs, one more run
+follows it. Jobs run one at a time.

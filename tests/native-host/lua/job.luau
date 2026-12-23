@@ -64,6 +64,19 @@ local handlers: { [string]: (string, number) -> string } = {
         }))
         return if posted and schedule_session(now) then "success" else "failure"
     end,
+    -- The host wakes this one for messages that arrive while the app isn't on screen.
+    push = function(): string
+        ui.await(notices.channel({ id = "messages", name = "Messages" }))
+        for _, message in ui.await(notices.drain_messages()) do
+            ui.await(notices.post({
+                id = "message", channel = "messages",
+                title = message.title or message.data.title or "Message",
+                body = message.body or message.data.body or "",
+                route = "inbox", params = { topic = message.data.topic or "" },
+            }))
+        end
+        return "success"
+    end,
 }
 
 return function(input: () -> any)

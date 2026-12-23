@@ -2,6 +2,7 @@
 extern crate perigee_ffi as boltffi;
 perigee_ffi::scaffolding!();
 perigee_ffi::platform_notifications!();
+perigee_ffi::platform_push!();
 perigee_ffi::platform_background!();
 perigee_ffi::platform_websocket!();
 
@@ -19,6 +20,7 @@ use perigee_types::{
 };
 use platform_background::{JobOutcome, PlatformJobControl, ScheduledJob};
 use platform_notifications::{HostNotifications, PlatformNotifications};
+use platform_push::{HostPush, PlatformPush};
 use platform_websocket::{HostSockets, PlatformSockets};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
@@ -69,6 +71,7 @@ pub fn run_job(
     hash: String,
     control: Arc<dyn PlatformJobControl>,
     notifications: Arc<dyn PlatformNotifications>,
+    push: Arc<dyn PlatformPush>,
 ) -> Result<JobOutcome, PerigeeError> {
     guard(|| {
         static HOST: OnceLock<Admission> = OnceLock::new();
@@ -86,9 +89,10 @@ pub fn run_job(
         .plugin(Components)
         .plugin(BundledAssets::new(sample().encode()))
         .provider(BundledAssets::PROVIDER)
-        .plugin(NotificationsPlugin::new(Arc::new(HostNotifications(
-            notifications,
-        ))));
+        .plugin(
+            NotificationsPlugin::new(Arc::new(HostNotifications(notifications)))
+                .with_push(Arc::new(HostPush(push))),
+        );
         let grants = GrantSet::try_from_iter(GRANTS)
             .map_err(|e| PerigeeError::new(PerigeeErrorCode::Invalid, &e))?;
         Ok(platform_background::run(

@@ -6,6 +6,7 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
@@ -26,7 +27,11 @@ data class Outcome(val result: String, val error: String = "")
 class Run internal constructor() {
     @Volatile var stopped = false
         internal set
+    /** Asked for by [AndroidJobs.wake] during this run. */
+    internal var next: Wake? = null
 }
+
+internal class Wake(val job: Job, val hash: String)
 
 internal class Runs {
     private val active = mutableMapOf<Int, Run>()
@@ -35,7 +40,16 @@ internal class Runs {
         return Run().also { active[id] = it }
     }
     @Synchronized fun stop(id: Int) { active[id]?.stopped = true }
-    @Synchronized fun end(id: Int, run: Run) { active.remove(id, run) }
+    /** Returns false if none runs that could be followed by [next]. */
+    @Synchronized fun follow(id: Int, next: Wake): Boolean {
+        val run = active[id] ?: return false
+        run.next = next
+        return true
+    }
+    @Synchronized fun end(id: Int, run: Run): Wake? {
+        active.remove(id, run)
+        return run.next
+    }
 }
 
 /** Install once from Application.onCreate, including service-only process starts. */
@@ -61,16 +75,31 @@ class AndroidJobs(
         installed = this
     }
 
-    @Synchronized fun schedule(job: Job, hash: String): Boolean {
+    /**
+     * Runs [job] once, as soon as Android allows, such as for a push message. It replaces a job with
+     * this ID that waits. If one runs, this one follows it, so no message is missed.
+     */
+    fun wake(job: Job, hash: String): Boolean {
+        val slot = slots[job.id] ?: return false
+        return runs.follow(slot, Wake(job, hash)) || schedule(job.copy(intervalMs = 0, delayMs = 0), hash, urgent = true)
+    }
+
+    fun schedule(job: Job, hash: String): Boolean = schedule(job, hash, urgent = false)
+
+    @Synchronized private fun schedule(job: Job, hash: String, urgent: Boolean): Boolean {
         val slot = slots[job.id] ?: return false
         if (hash.length != 64 || job.input.toByteArray().size > 4096 || job.handler.length !in 1..64) return false
         val version = UUID.randomUUID().toString()
         val extras = PersistableBundle().apply { putString("version", version) }
-        val builder = JobInfo.Builder(slot, ComponentName(app, BackgroundService::class.java))
-            .setPersisted(true).setExtras(extras)
-        if (job.network) builder.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-        if (job.intervalMs > 0) builder.setPeriodic(job.intervalMs)
-        else builder.setMinimumLatency(job.delayMs)
+        fun submit(expedited: Boolean) = runCatching {
+            val builder = JobInfo.Builder(slot, ComponentName(app, BackgroundService::class.java))
+                .setPersisted(true).setExtras(extras)
+            if (job.network) builder.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            if (expedited && Build.VERSION.SDK_INT >= 31) builder.setExpedited(true)
+            else if (job.intervalMs > 0) builder.setPeriodic(job.intervalMs)
+            else builder.setMinimumLatency(job.delayMs)
+            scheduler.schedule(builder.build()) == JobScheduler.RESULT_SUCCESS
+        }.getOrDefault(false)
         val previous = store.getString(job.id, null)
         val old = previous?.let(::JSONObject)
         val data = JSONObject().put("hash", hash).put("version", version)
@@ -80,7 +109,8 @@ class AndroidJobs(
             data.put("last", old.optLong("last")).put("result", old.optString("result")).put("error", old.optString("error"))
         }
         if (!store.edit().putString(job.id, data.toString()).commit()) return false
-        val accepted = runCatching { scheduler.schedule(builder.build()) == JobScheduler.RESULT_SUCCESS }.getOrDefault(false)
+        // Android may refuse the faster kind.
+        val accepted = (urgent && submit(expedited = true)) || submit(expedited = false)
         if (accepted) runs.stop(slot) else store.edit().putString(job.id, previous).commit()
         return accepted
     }
@@ -137,8 +167,12 @@ class AndroidJobs(
             try {
                 record(id, version, if (run.stopped) Outcome("retry", "cancelled") else outcome)
             } finally {
-                runs.end(slot, run)
-                Handler(Looper.getMainLooper()).post { finish(run, outcome.result == "retry") }
+                val next = runs.end(slot, run)
+                Handler(Looper.getMainLooper()).post {
+                    finish(run, outcome.result == "retry" && next == null)
+                    // Android would stop a run that it doesn't know to be over.
+                    if (next != null) worker.execute { wake(next.job, next.hash) }
+                }
             }
         }
         return run

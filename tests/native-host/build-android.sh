@@ -9,10 +9,11 @@ dir=build/jobs-fixture
 # An incremental build keeps the old native library.
 rm -rf "$dir/build"
 mkdir -p "$dir/android"
-cp -RL android/perigee-api android/perigee-view android/perigee-background android/perigee-notifications "$dir/android/"
+cp -RL android/perigee-api android/perigee-view android/perigee-background android/perigee-notifications \
+    android/perigee-push "$dir/android/"
 mkdir -p "$dir/jobs"
 cp -R tests/native-host/android/. "$dir/jobs/"
-for host in HostBackground HostNotifications HostSockets; do
+for host in HostBackground HostNotifications HostPush HostSockets; do
     cp "android/perigee-boltffi/optional/$host.kt" "$dir/jobs/src/"
 done
 cat > "$dir/project.yaml" <<'YAML'
@@ -20,6 +21,7 @@ modules:
   - android/perigee-api
   - android/perigee-background
   - android/perigee-notifications
+  - android/perigee-push
   - android/perigee-view
   - jobs
 YAML

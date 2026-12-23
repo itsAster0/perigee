@@ -46,7 +46,7 @@ final class NoticeTests: XCTestCase {
     }
 
     func testTapsOpenOnceAndEventsStayInTheBackground() {
-        let taps = Taps(ledger: TapLedger(store), events: EventLog(store))
+        let taps = Taps(ledger: TapLedger(store), events: EventLog(store), openings: Openings())
         var opened: [String] = []
         func press(_ action: String, _ token: String) -> Bool {
             let info = notice.content(token: token, quiet: false).userInfo
@@ -63,6 +63,18 @@ final class NoticeTests: XCTestCase {
         XCTAssertTrue(press(prefix + "open", "two"))
         XCTAssertFalse(press(prefix + "gone", "two"))
         XCTAssertEqual(opened, ["syncjob", "jobid"])
+        // Only the latest tap waits for the app.
+        final class Heard: @unchecked Sendable { var openings: [Opening] = [] }
+        let heard = Heard()
+        taps.openings.watch { _ in false }
+        taps.openings.watch {
+            heard.openings.append($0)
+            return true
+        }
+        taps.openings.watch { _ in XCTFail("taken twice"); return true }
+        XCTAssertEqual(heard.openings.map(\.action), ["open"])
+        XCTAssertEqual(heard.openings.first?.id, "sync")
+        XCTAssertEqual(heard.openings.first?.route, "job")
 
         taps.ledger.set("sync", token: "three")
         XCTAssertTrue(press(prefix + "pause", "three"))

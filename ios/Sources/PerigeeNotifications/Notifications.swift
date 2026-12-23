@@ -123,6 +123,15 @@ public final class LocalNotifications: @unchecked Sendable {
         DispatchQueue.global().async { EventLog.shared.watch(listener) }
     }
 
+    /// Replaces the listener of this process. It gets the latest tap that none has taken, and each
+    /// later one, and returns whether it took it.
+    public func watchOpened(_ listener: @escaping @Sendable (Opening) -> Bool) {
+        DispatchQueue.global().async { Openings.shared.watch(listener) }
+    }
+
+    /// Reports the tap on a notification that this class didn't post, such as one of a push.
+    public func opened(_ opening: Opening) { Openings.shared.add(opening) }
+
     /// iOS lets no app change a notification at a set time while it is closed.
     public func scheduleFrames(group: String) throws -> Bool { throw NotificationError.unsupported }
     public func clearFrames(group: String) throws -> Bool { throw NotificationError.unsupported }
@@ -141,7 +150,7 @@ public final class LocalNotifications: @unchecked Sendable {
     public func tap(_ response: UNNotificationResponse, enqueue: (String, [String: String]) -> Void) -> Bool {
         let request = response.notification.request
         guard request.identifier.hasPrefix(prefix) else { return false }
-        return Taps(ledger: ledger, events: .shared).handle(
+        return Taps(ledger: ledger, events: .shared, openings: .shared).handle(
             action: response.actionIdentifier, id: String(request.identifier.dropFirst(prefix.count)),
             info: request.content.userInfo, enqueue: enqueue)
     }
@@ -151,6 +160,7 @@ public final class LocalNotifications: @unchecked Sendable {
 struct Taps {
     let ledger: TapLedger
     let events: EventLog
+    let openings: Openings
 
     func handle(action: String, id: String, info: [AnyHashable: Any],
                 enqueue: (String, [String: String]) -> Void) -> Bool {
@@ -162,6 +172,8 @@ struct Taps {
         case let .open(route, params):
             guard current else { return false }
             enqueue(route, params)
+            let button = action == UNNotificationDefaultActionIdentifier ? nil : String(action.dropFirst(prefix.count))
+            openings.add(Opening(id: id, push: false, action: button, route: route, params: params, atMs: nowMs))
             return true
         case let .event(event):
             // A press counts even when a newer version of the notification is on its way.
@@ -175,13 +187,19 @@ public extension LocalNotifications {
     @discardableResult
     func tap(_ response: UNNotificationResponse, host: NativeIntegrationHost) -> EventDispatchResult? {
         var result: EventDispatchResult?
-        tap(response) { route, params in
-            result = host.dispatchEvent(NativeEvent(
-                channel: "@perigee/notifications/tap",
-                payload: .record(["route": .string(route), "params": .record(params.mapValues(NativeValue.string))]),
-                expiresAtMs: Int64(Date().timeIntervalSince1970 * 1000) + 300_000
-            ))
-        }
+        tap(response) { route, params in result = host.openRoute(route, params: params) }
         return result
+    }
+}
+
+public extension NativeIntegrationHost {
+    /// Hands a tap to the app's link handler.
+    @discardableResult
+    func openRoute(_ route: String, params: [String: String]) -> EventDispatchResult {
+        dispatchEvent(NativeEvent(
+            channel: "@perigee/notifications/tap",
+            payload: .record(["route": .string(route), "params": .record(params.mapValues(NativeValue.string))]),
+            expiresAtMs: Int64(Date().timeIntervalSince1970 * 1000) + 300_000
+        ))
     }
 }

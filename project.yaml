@@ -8,6 +8,7 @@ modules:
   - android/perigee-dnd
   - android/perigee-http
   - android/perigee-notifications
+  - android/perigee-push
   - android/perigee-view
   - samples/cards/android
   - samples/cards/checks

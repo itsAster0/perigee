@@ -1,0 +1,17 @@
+product:
+  type: kmp/lib
+  platforms: [android]
+
+settings:
+  android:
+    namespace: dev.perigee.push
+    minSdk: 28
+  kotlin:
+    allWarningsAsErrors: true
+  jvm:
+    jdk:
+      version: 26
+
+dependencies:
+  - ../perigee-notifications: exported
+  - com.google.firebase:firebase-messaging:26.0.3

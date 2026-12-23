@@ -31,6 +31,13 @@ final class HostNotifications: PlatformNotifications, Sendable {
         }
     }
     func watchEvents() { host.watchEvents { notificationPressed(pending: Int32($0)) } }
+    func watchOpened() {
+        host.watchOpened {
+            notificationOpened(notification: OpenedNotification(
+                id: $0.id, push: $0.push, action: $0.action, route: $0.route,
+                keys: Array($0.params.keys), values: Array($0.params.values), atMs: $0.atMs))
+        }
+    }
     func promotedStatus() -> PromotedNotifications { PromotedNotifications(supported: false, allowed: false) }
 
     /// Scripts see this error as `unsupported`. Any other one means `unavailable`.

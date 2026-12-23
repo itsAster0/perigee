@@ -12,6 +12,7 @@ let package = Package(
         .library(name: "PerigeeCalendar", targets: ["PerigeeCalendar"]),
         .library(name: "PerigeeDnd", targets: ["PerigeeDnd"]),
         .library(name: "PerigeeNotifications", targets: ["PerigeeNotifications"]),
+        .library(name: "PerigeePush", targets: ["PerigeePush"]),
         .library(
             name: "PerigeeAPI",
             targets: ["PerigeeAPI"]
@@ -30,6 +31,8 @@ let package = Package(
         .testTarget(name: "PerigeeDndTests", dependencies: ["PerigeeDnd"]),
         .target(name: "PerigeeNotifications", dependencies: ["PerigeeAPI"]),
         .testTarget(name: "PerigeeNotificationsTests", dependencies: ["PerigeeNotifications"]),
+        .target(name: "PerigeePush", dependencies: ["PerigeeAPI", "PerigeeNotifications"]),
+        .testTarget(name: "PerigeePushTests", dependencies: ["PerigeePush"]),
         .target(
             name: "PerigeeAPI",
             dependencies: []

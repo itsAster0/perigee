@@ -330,7 +330,7 @@ pub fn spec_notifications() -> ModuleSpec {
     notifications::spec()
 }
 
-/// Local notifications
+/// Local notifications and push messages
 pub mod notifications {
     use super::*;
 
@@ -346,6 +346,11 @@ pub mod notifications {
     pub const OP_PROMOTED_STATUS: OpId = OpId(8);
     pub const OP_SCHEDULE_FRAMES: OpId = OpId(9);
     pub const OP_CLEAR_FRAMES: OpId = OpId(10);
+    pub const OP_WATCH_OPENED: OpId = OpId(11);
+    pub const OP_TOKEN: OpId = OpId(12);
+    pub const OP_WATCH_TOKEN: OpId = OpId(13);
+    pub const OP_DRAIN_MESSAGES: OpId = OpId(14);
+    pub const OP_WATCH_MESSAGES: OpId = OpId(15);
     pub type StatusArgs = ();
     pub type StatusResult = String;
     pub type RequestArgs = ();
@@ -1224,12 +1229,207 @@ pub mod notifications {
         }
     }
     pub type ClearFramesResult = bool;
+    pub type WatchOpenedArgs = ();
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum WatchOpenedResultSource {
+        Local,
+        Push,
+    }
+    impl ModuleValue for WatchOpenedResultSource {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "local" => Ok(Self::Local),
+                "push" => Ok(Self::Push),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::Local => "local",
+                Self::Push => "push",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct WatchOpenedResult {
+        pub action: Option<String>,
+        pub at_ms: f64,
+        pub id: String,
+        pub params: BTreeMap<String, String>,
+        pub route: Option<String>,
+        pub source: WatchOpenedResultSource,
+    }
+    impl ModuleValue for WatchOpenedResult {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                action: ModuleValue::from_module_value(fields.remove("action").unwrap_or(Value::Null))?,
+                at_ms: ModuleValue::from_module_value(fields.remove("at_ms").ok_or_else(invalid)?)?,
+                id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
+                params: ModuleValue::from_module_value(fields.remove("params").ok_or_else(invalid)?)?,
+                route: ModuleValue::from_module_value(fields.remove("route").unwrap_or(Value::Null))?,
+                source: ModuleValue::from_module_value(fields.remove("source").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.action { fields.insert("action".to_owned(), value.into_module_value()?); }
+            fields.insert("at_ms".to_owned(), self.at_ms.into_module_value()?);
+            fields.insert("id".to_owned(), self.id.into_module_value()?);
+            fields.insert("params".to_owned(), self.params.into_module_value()?);
+            if let Some(value) = self.route { fields.insert("route".to_owned(), value.into_module_value()?); }
+            fields.insert("source".to_owned(), self.source.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type TokenArgs = ();
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum TokenResultItemService {
+        Fcm,
+        Apns,
+    }
+    impl ModuleValue for TokenResultItemService {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "fcm" => Ok(Self::Fcm),
+                "apns" => Ok(Self::Apns),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::Fcm => "fcm",
+                Self::Apns => "apns",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct TokenResultItem {
+        pub service: TokenResultItemService,
+        pub token: String,
+    }
+    impl ModuleValue for TokenResultItem {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                service: ModuleValue::from_module_value(fields.remove("service").ok_or_else(invalid)?)?,
+                token: ModuleValue::from_module_value(fields.remove("token").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("service".to_owned(), self.service.into_module_value()?);
+            fields.insert("token".to_owned(), self.token.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type TokenResult = Option<TokenResultItem>;
+    pub type WatchTokenArgs = ();
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum WatchTokenResultService {
+        Fcm,
+        Apns,
+    }
+    impl ModuleValue for WatchTokenResultService {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "fcm" => Ok(Self::Fcm),
+                "apns" => Ok(Self::Apns),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::Fcm => "fcm",
+                Self::Apns => "apns",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct WatchTokenResult {
+        pub service: WatchTokenResultService,
+        pub token: String,
+    }
+    impl ModuleValue for WatchTokenResult {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                service: ModuleValue::from_module_value(fields.remove("service").ok_or_else(invalid)?)?,
+                token: ModuleValue::from_module_value(fields.remove("token").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("service".to_owned(), self.service.into_module_value()?);
+            fields.insert("token".to_owned(), self.token.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type DrainMessagesArgs = ();
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct DrainMessagesResultItem {
+        pub at_ms: f64,
+        pub body: Option<String>,
+        pub data: BTreeMap<String, String>,
+        pub id: String,
+        pub title: Option<String>,
+    }
+    impl ModuleValue for DrainMessagesResultItem {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                at_ms: ModuleValue::from_module_value(fields.remove("at_ms").ok_or_else(invalid)?)?,
+                body: ModuleValue::from_module_value(fields.remove("body").unwrap_or(Value::Null))?,
+                data: ModuleValue::from_module_value(fields.remove("data").ok_or_else(invalid)?)?,
+                id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
+                title: ModuleValue::from_module_value(fields.remove("title").unwrap_or(Value::Null))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("at_ms".to_owned(), self.at_ms.into_module_value()?);
+            if let Some(value) = self.body { fields.insert("body".to_owned(), value.into_module_value()?); }
+            fields.insert("data".to_owned(), self.data.into_module_value()?);
+            fields.insert("id".to_owned(), self.id.into_module_value()?);
+            if let Some(value) = self.title { fields.insert("title".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type DrainMessagesResult = Vec<DrainMessagesResultItem>;
+    pub type WatchMessagesArgs = ();
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct WatchMessagesResult {
+        pub pending: f64,
+    }
+    impl ModuleValue for WatchMessagesResult {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                pending: ModuleValue::from_module_value(fields.remove("pending").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("pending".to_owned(), self.pending.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
 
     pub fn spec() -> ModuleSpec {
         ModuleSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            doc: "Local notifications".into(),
+            doc: "Local notifications and push messages".into(),
             platforms: vec![],
             grants: vec!["notifications.use".into()],
             ops: vec![
@@ -1243,10 +1443,15 @@ pub mod notifications {
                 ModuleOpSpec::new(8, "promoted_status", OpMode::Async).doc("Tells whether the device has promoted ongoing notifications and lets this app post them."),
                 ModuleOpSpec::new(9, "schedule_frames", OpMode::Async).doc("Replaces every frame of a group. The host shows each one from from_ms until expires_ms, or else to_ms, without the app. Unsupported on iOS."),
                 ModuleOpSpec::new(10, "clear_frames", OpMode::Async).doc("Forgets the frames of a group and takes down the ones on screen. Unsupported on iOS."),
+                ModuleOpSpec::new(11, "watch_opened", OpMode::Stream(StreamMode::Ordered)).doc("Reports each notification that the user opened the app with, also one tapped before this call. `id` is the one it was posted with, or the message ID of a push. `action` is the button. Treat `route` and `params` of a push like a link from the web. Needs UI."),
+                ModuleOpSpec::new(12, "token", OpMode::Async).doc("The address of this app for push messages, or nil if the host has no push set up. Registers first if needed. Raises `unavailable` if that fails, for example without a network."),
+                ModuleOpSpec::new(13, "watch_token", OpMode::Stream(StreamMode::Ordered)).doc("Reports the token soon and again whenever it changes. Reports nothing if the host has no push set up."),
+                ModuleOpSpec::new(14, "drain_messages", OpMode::Async).doc("Takes the stored push messages, oldest first. Each one is returned at most once."),
+                ModuleOpSpec::new(15, "watch_messages", OpMode::Stream(StreamMode::Ordered)).doc("Reports the stored push messages when some wait already and after each new one that arrives while the app is visible. Call drain_messages to take them. Other messages start the host's push job."),
             ],
             limits: ModuleLimits {
                 max_arg_bytes: 262144,
-                max_result_bytes: 131072,
+                max_result_bytes: 524288,
                 max_queue_items: 64,
                 max_queue_bytes: 262144,
                 default_timeout_ms: 35000,
@@ -1255,7 +1460,7 @@ pub mod notifications {
     }
 }
 
-/// Local notifications
+/// Local notifications and push messages
 pub trait NotificationsModule {
     /// Reads notification authorization.
     fn status(&mut self, cx: &mut Call<'_>, args: notifications::StatusArgs) -> Result<Pending<notifications::StatusResult>, ModuleFault>;
@@ -1277,6 +1482,16 @@ pub trait NotificationsModule {
     fn schedule_frames(&mut self, cx: &mut Call<'_>, args: notifications::ScheduleFramesArgs) -> Result<Pending<notifications::ScheduleFramesResult>, ModuleFault>;
     /// Forgets the frames of a group and takes down the ones on screen. Unsupported on iOS.
     fn clear_frames(&mut self, cx: &mut Call<'_>, args: notifications::ClearFramesArgs) -> Result<Pending<notifications::ClearFramesResult>, ModuleFault>;
+    /// Reports each notification that the user opened the app with, also one tapped before this call. `id` is the one it was posted with, or the message ID of a push. `action` is the button. Treat `route` and `params` of a push like a link from the web. Needs UI.
+    fn watch_opened(&mut self, cx: &mut Call<'_>, args: notifications::WatchOpenedArgs) -> Result<Stream<notifications::WatchOpenedResult>, ModuleFault>;
+    /// The address of this app for push messages, or nil if the host has no push set up. Registers first if needed. Raises `unavailable` if that fails, for example without a network.
+    fn token(&mut self, cx: &mut Call<'_>, args: notifications::TokenArgs) -> Result<Pending<notifications::TokenResult>, ModuleFault>;
+    /// Reports the token soon and again whenever it changes. Reports nothing if the host has no push set up.
+    fn watch_token(&mut self, cx: &mut Call<'_>, args: notifications::WatchTokenArgs) -> Result<Stream<notifications::WatchTokenResult>, ModuleFault>;
+    /// Takes the stored push messages, oldest first. Each one is returned at most once.
+    fn drain_messages(&mut self, cx: &mut Call<'_>, args: notifications::DrainMessagesArgs) -> Result<Pending<notifications::DrainMessagesResult>, ModuleFault>;
+    /// Reports the stored push messages when some wait already and after each new one that arrives while the app is visible. Call drain_messages to take them. Other messages start the host's push job.
+    fn watch_messages(&mut self, cx: &mut Call<'_>, args: notifications::WatchMessagesArgs) -> Result<Stream<notifications::WatchMessagesResult>, ModuleFault>;
 
     fn on_session_change(&mut self, _session: SessionGen) {}
 }
@@ -1296,6 +1511,11 @@ impl<T: NotificationsModule> Module for NotificationsAdapter<T> {
             notifications::OP_PROMOTED_STATUS => (OpMode::Async, Reply::Pending(self.0.promoted_status(cx, ModuleValue::from_module_value(args)?)?.0)),
             notifications::OP_SCHEDULE_FRAMES => (OpMode::Async, Reply::Pending(self.0.schedule_frames(cx, ModuleValue::from_module_value(args)?)?.0)),
             notifications::OP_CLEAR_FRAMES => (OpMode::Async, Reply::Pending(self.0.clear_frames(cx, ModuleValue::from_module_value(args)?)?.0)),
+            notifications::OP_WATCH_OPENED => (OpMode::Stream(StreamMode::Ordered), Reply::Stream(self.0.watch_opened(cx, ModuleValue::from_module_value(args)?)?.0)),
+            notifications::OP_TOKEN => (OpMode::Async, Reply::Pending(self.0.token(cx, ModuleValue::from_module_value(args)?)?.0)),
+            notifications::OP_WATCH_TOKEN => (OpMode::Stream(StreamMode::Ordered), Reply::Stream(self.0.watch_token(cx, ModuleValue::from_module_value(args)?)?.0)),
+            notifications::OP_DRAIN_MESSAGES => (OpMode::Async, Reply::Pending(self.0.drain_messages(cx, ModuleValue::from_module_value(args)?)?.0)),
+            notifications::OP_WATCH_MESSAGES => (OpMode::Stream(StreamMode::Ordered), Reply::Stream(self.0.watch_messages(cx, ModuleValue::from_module_value(args)?)?.0)),
             _ => return Err(ModuleFault::invalid_argument("unknown op")),
         };
         if !reply.matches_mode(expected) {

@@ -4,8 +4,10 @@ import dev.perigee.boltffi.generated.LocalNotification
 import dev.perigee.boltffi.generated.LocalNotificationTone
 import dev.perigee.boltffi.generated.NotificationFrame
 import dev.perigee.boltffi.generated.NotificationPress
+import dev.perigee.boltffi.generated.OpenedNotification
 import dev.perigee.boltffi.generated.PlatformNotifications
 import dev.perigee.boltffi.generated.PromotedNotifications
+import dev.perigee.boltffi.generated.notificationOpened
 import dev.perigee.boltffi.generated.notificationPressed
 import dev.perigee.notifications.AndroidNotifications
 import dev.perigee.notifications.Notice
@@ -27,6 +29,10 @@ class HostNotifications(private val host: AndroidNotifications) : PlatformNotifi
         NotificationPress(it.id, it.action, it.params.keys.toList(), it.params.values.toList(), it.atMs)
     }
     override fun watchEvents() = host.watchEvents(::notificationPressed)
+    override fun watchOpened() = host.watchOpened {
+        val (keys, values) = it.params.toList().unzip()
+        notificationOpened(OpenedNotification(it.id, it.push, it.action, it.route, keys, values, it.atMs))
+    }
     override fun promotedStatus() = host.promotedStatus().run { PromotedNotifications(supported, allowed) }
 }
 

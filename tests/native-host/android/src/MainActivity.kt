@@ -2,10 +2,14 @@ package dev.perigee.jobs
 
 import android.app.Activity
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
 import android.widget.TextView
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import dev.perigee.api.NativeIntegrationHost
 import dev.perigee.api.Value
 import dev.perigee.background.*
@@ -15,6 +19,7 @@ import dev.perigee.boltffi.generated.jobHash
 import dev.perigee.boltffi.generated.runJob
 import dev.perigee.notifications.AndroidNotifications
 import dev.perigee.notifications.tap
+import dev.perigee.push.AndroidPush
 import dev.perigee.view.AndroidNativeBridge
 import dev.perigee.view.BackgroundEventDispatcher
 
@@ -23,16 +28,23 @@ class JobsApplication : Application() {
     val notices by lazy {
         AndroidNotifications(this, MainActivity::class.java, android.R.drawable.ic_dialog_info) { null }
     }
-    val jobs by lazy {
-        AndroidJobs(this, mapOf("news" to 5570)) { job, hash, run ->
-            val answer = runJob(job.wire(), hash, JobControl(run), HostNotifications(notices))
+    val jobs: AndroidJobs by lazy {
+        AndroidJobs(this, mapOf("news" to 5570, "push" to 5571)) { job, hash, run ->
+            val answer = runJob(job.wire(), hash, JobControl(run), HostNotifications(notices), HostPush(push))
             if (answer.detail.isNotEmpty()) Log.w("Jobs", "${answer.error}: ${answer.detail}")
             Outcome(answer.result, answer.error)
         }
     }
+    val push: AndroidPush by lazy {
+        AndroidPush(this) { jobs.wake(Job("push", "push", "", false, 0, 0), jobHash()) }
+    }
 
     override fun onCreate() {
         super.onCreate()
+        // No such project exists. It gives no token, but messages arrive through HandMadePush.
+        FirebaseApp.initializeApp(this, FirebaseOptions.Builder()
+            .setProjectId("perigee-fixture").setApplicationId("1:1:android:1").setApiKey("none").build())
+        push.install()
         val bridge = AndroidNativeBridge(host)
         bridge.onStartup()
         registerActivityLifecycleCallbacks(bridge.activityCallbacks())
@@ -62,7 +74,16 @@ class MainActivity : Activity() {
             }.start()
             return
         }
-        val tap = app.notices.tap(intent, app.host)
+        val tap = app.notices.tap(intent, app.host) ?: app.push.tap(intent, app.notices, app.host)
+        app.notices.watchOpened {
+            Log.i("Jobs", "opened $it")
+            true
+        }
+        // A pack uses `watch_messages` instead.
+        app.push.watchMessages { count ->
+            Log.i("Jobs", "$count waiting: ${app.push.drainMessages()}")
+            true
+        }
         app.host.setEventConsumer { event ->
             val fields = (event.payload as Value.Record).fields
             val route = (fields["route"] as? Value.Str)?.value
@@ -86,11 +107,23 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        app.notices.tap(intent, app.host)
+        app.notices.tap(intent, app.host) ?: app.push.tap(intent, app.notices, app.host)
     }
 
     override fun onDestroy() {
         app.host.setEventConsumer(null)
         super.onDestroy()
+    }
+}
+
+/**
+ * Hands a message to Firebase as Google Play services would, also while the app is closed:
+ * adb shell am broadcast -n dev.perigee.jobs/.HandMadePush --es google.message_id 1 --es title Hi --es topic news
+ */
+class HandMadePush : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        context.sendBroadcast(Intent("com.google.android.c2dm.intent.RECEIVE")
+            .setClassName(context, "com.google.firebase.iid.FirebaseInstanceIdReceiver")
+            .putExtras(intent).putExtra("from", "1"))
     }
 }

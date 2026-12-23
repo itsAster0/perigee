@@ -73,7 +73,17 @@ export type ClearFramesArgs = {
 
 export type ClearFramesResult = boolean
 
--- Local notifications
+export type WatchOpenedResult = { read action: string?, read at_ms: number, read id: string, read params: { [string]: string }, read route: string?, read source: "local" | "push" }
+
+export type TokenResult = ({ read service: "fcm" | "apns", read token: string })?
+
+export type WatchTokenResult = { read service: "fcm" | "apns", read token: string }
+
+export type DrainMessagesResult = { { read at_ms: number, read body: string?, read data: { [string]: string }, read id: string, read title: string? } }
+
+export type WatchMessagesResult = { read pending: number }
+
+-- Local notifications and push messages
 export type Notifications = {
 	-- Reads notification authorization.
 	read status: () -> Pending<StatusResult>,
@@ -95,6 +105,16 @@ export type Notifications = {
 	read schedule_frames: (args: ScheduleFramesArgs) -> Pending<ScheduleFramesResult>,
 	-- Forgets the frames of a group and takes down the ones on screen. Unsupported on iOS.
 	read clear_frames: (args: ClearFramesArgs) -> Pending<ClearFramesResult>,
+	-- Reports each notification that the user opened the app with, also one tapped before this call. `id` is the one it was posted with, or the message ID of a push. `action` is the button. Treat `route` and `params` of a push like a link from the web. Needs UI.
+	read watch_opened: (on_item: (item: WatchOpenedResult) -> (), options: OrderedOptions?) -> OrderedStream,
+	-- The address of this app for push messages, or nil if the host has no push set up. Registers first if needed. Raises `unavailable` if that fails, for example without a network.
+	read token: () -> Pending<TokenResult>,
+	-- Reports the token soon and again whenever it changes. Reports nothing if the host has no push set up.
+	read watch_token: (on_item: (item: WatchTokenResult) -> (), options: OrderedOptions?) -> OrderedStream,
+	-- Takes the stored push messages, oldest first. Each one is returned at most once.
+	read drain_messages: () -> Pending<DrainMessagesResult>,
+	-- Reports the stored push messages when some wait already and after each new one that arrives while the app is visible. Call drain_messages to take them. Other messages start the host's push job.
+	read watch_messages: (on_item: (item: WatchMessagesResult) -> (), options: OrderedOptions?) -> OrderedStream,
 }
 
 local client: Notifications = {
@@ -127,6 +147,21 @@ local client: Notifications = {
 	end,
 	clear_frames = function(args: ClearFramesArgs): Pending<ClearFramesResult>
 		return std.call_async("@perigee/notifications", 10, args) :: any
+	end,
+	watch_opened = function(on_item: (item: WatchOpenedResult) -> (), options: OrderedOptions?): OrderedStream
+		return std.subscribe_ordered("@perigee/notifications", 11, nil, on_item, options)
+	end,
+	token = function(): Pending<TokenResult>
+		return std.call_async("@perigee/notifications", 12, nil) :: any
+	end,
+	watch_token = function(on_item: (item: WatchTokenResult) -> (), options: OrderedOptions?): OrderedStream
+		return std.subscribe_ordered("@perigee/notifications", 13, nil, on_item, options)
+	end,
+	drain_messages = function(): Pending<DrainMessagesResult>
+		return std.call_async("@perigee/notifications", 14, nil) :: any
+	end,
+	watch_messages = function(on_item: (item: WatchMessagesResult) -> (), options: OrderedOptions?): OrderedStream
+		return std.subscribe_ordered("@perigee/notifications", 15, nil, on_item, options)
 	end,
 }
 

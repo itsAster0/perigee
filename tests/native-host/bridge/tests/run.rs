@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
-use perigee_bridge::{job_hash, platform_background::*, platform_notifications::*, run_job};
+use perigee_bridge::{
+    job_hash, platform_background::*, platform_notifications::*, platform_push::*, run_job,
+};
 use perigee_ffi::PerigeeHostError;
 use std::sync::{
-    Arc,
+    Arc, Mutex, PoisonError,
     atomic::{AtomicBool, Ordering},
 };
 #[derive(Default)]
@@ -83,13 +85,89 @@ impl PlatformNotifications for Host {
     fn watch_events(&self) -> Result<(), PerigeeHostError> {
         unreachable!()
     }
+    fn watch_opened(&self) -> Result<(), PerigeeHostError> {
+        unreachable!()
+    }
     fn promoted_status(&self) -> Result<PromotedNotifications, PerigeeHostError> {
         unreachable!()
     }
 }
+
+/// A process runs one job at a time.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// Messages that arrived while the app was closed, and what the job makes of them.
+#[derive(Default)]
+struct Closed(Mutex<Vec<PlatformPushMessage>>, Mutex<Vec<String>>);
+impl PlatformJobControl for Closed {
+    fn stopped(&self) -> Result<bool, PerigeeHostError> {
+        Ok(false)
+    }
+}
+#[rustfmt::skip]
+impl PlatformNotifications for Closed {
+    fn permission(&self, _: bool) -> Result<String, PerigeeHostError> { unreachable!() }
+    fn channel(&self, _: String, _: String, _: Option<String>, _: bool) -> Result<bool, PerigeeHostError> { Ok(true) }
+    fn post(&self, n: LocalNotification) -> Result<bool, PerigeeHostError> {
+        self.1.lock().unwrap().push(format!("{} {} {} {:?}", n.title, n.body, n.route, n.values));
+        Ok(true)
+    }
+    fn cancel(&self, _: String) -> Result<bool, PerigeeHostError> { unreachable!() }
+    fn schedule_frames(&self, _: String, _: Vec<NotificationFrame>, _: i64) -> Result<bool, PerigeeHostError> { unreachable!() }
+    fn clear_frames(&self, _: String) -> Result<bool, PerigeeHostError> { unreachable!() }
+    fn drain_events(&self) -> Result<Vec<NotificationPress>, PerigeeHostError> { unreachable!() }
+    fn watch_events(&self) -> Result<(), PerigeeHostError> { unreachable!() }
+    fn watch_opened(&self) -> Result<(), PerigeeHostError> { unreachable!() }
+    fn promoted_status(&self) -> Result<PromotedNotifications, PerigeeHostError> { unreachable!() }
+}
+#[rustfmt::skip]
+impl PlatformPush for Closed {
+    fn token(&self) -> Result<Option<String>, PerigeeHostError> { Ok(None) }
+    fn watch_token(&self) -> Result<(), PerigeeHostError> { Ok(()) }
+    fn drain_messages(&self) -> Result<Vec<PlatformPushMessage>, PerigeeHostError> {
+        Ok(std::mem::take(&mut *self.0.lock().unwrap()))
+    }
+    fn watch_messages(&self) -> Result<(), PerigeeHostError> { Ok(()) }
+}
+
+#[test]
+fn a_push_starts_a_job_that_reads_it() {
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let message = |title: Option<&str>, data: &[(&str, &str)]| PlatformPushMessage {
+        id: "1".into(),
+        title: title.map(String::from),
+        body: None,
+        keys: data.iter().map(|(key, _)| (*key).into()).collect(),
+        values: data.iter().map(|(_, value)| (*value).into()).collect(),
+        at_ms: 1,
+    };
+    let host = Arc::new(Closed::default());
+    host.0.lock().unwrap().extend([
+        message(Some("Shown"), &[]),
+        message(None, &[("title", "Data"), ("body", "only"), ("topic", "x")]),
+    ]);
+    let job = ScheduledJob {
+        id: "push".into(),
+        handler: "push".into(),
+        input: String::new(),
+        network: false,
+        interval_ms: 0,
+        delay_ms: 0,
+    };
+    let hash = job_hash().unwrap();
+    let ran = run_job(job, hash, host.clone(), host.clone(), host.clone()).unwrap();
+    assert_eq!(ran.result, "success", "{}: {}", ran.error, ran.detail);
+    let posted = host.1.lock().unwrap();
+    assert_eq!(
+        posted[..],
+        ["Shown  inbox [\"\"]", "Data only inbox [\"x\"]"]
+    );
+}
 #[test]
 fn run_and_reject_stale_bundle() {
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let host = Arc::new(Host::default());
+    let no_push = Arc::new(Closed::default());
     let job = ScheduledJob {
         id: "news".into(),
         handler: "refresh".into(),
@@ -98,10 +176,24 @@ fn run_and_reject_stale_bundle() {
         interval_ms: 3600000,
         delay_ms: 0,
     };
-    let stale = run_job(job.clone(), "old".into(), host.clone(), host.clone()).unwrap();
+    let stale = run_job(
+        job.clone(),
+        "old".into(),
+        host.clone(),
+        host.clone(),
+        no_push.clone(),
+    )
+    .unwrap();
     assert_eq!(stale.error, "incompatible");
     assert!(!host.0.load(Ordering::Acquire));
-    let current = run_job(job, job_hash().unwrap(), host.clone(), host.clone()).unwrap();
+    let current = run_job(
+        job,
+        job_hash().unwrap(),
+        host.clone(),
+        host.clone(),
+        no_push,
+    )
+    .unwrap();
     assert_eq!(
         current.result, "success",
         "{}: {}",

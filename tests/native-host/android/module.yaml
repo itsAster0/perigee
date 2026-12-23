@@ -6,6 +6,9 @@ settings:
     namespace: dev.perigee.jobs
     minSdk: 28
     abiFilters: [arm64-v8a]
+    # Kotlin metadata that several libraries behind Firebase bring along.
+    resourcePackaging:
+      excludes: ["commonMain/**", "nonJvmMain/**", META-INF/kotlin-project-structure-metadata.json]
   compose:
     enabled: false
   kotlin:
@@ -17,4 +20,6 @@ settings:
 dependencies:
   - //android/perigee-view
   - //android/perigee-notifications
+  - //android/perigee-push
+  - com.google.firebase:firebase-messaging:26.0.3
   - //android/perigee-background

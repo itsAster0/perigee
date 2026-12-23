@@ -1,10 +1,12 @@
 //! A notification host in memory for tests. It outlives an engine, as the native stores do.
 mod frames;
+mod push;
 
 use crate::modules::notifications::*;
-use crate::{EventSignal, FrameSet, MAX_EVENTS, Notifications};
+use crate::{EventSignal, FrameSet, MAX_EVENTS, Notifications, Signal};
 pub use frames::Draw;
 use perigee_types::ModuleFault;
+pub use push::{Arrival, FakePush};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -22,6 +24,7 @@ struct State {
     posted: Vec<PostArgs>,
     shown: BTreeMap<String, PostArgs>,
     events: VecDeque<DrainEventsResultItem>,
+    opened: Option<WatchOpenedResult>,
     clock_ms: f64,
     groups: BTreeMap<String, frames::Group>,
     draws: Vec<Draw>,
@@ -33,6 +36,7 @@ struct State {
 pub struct FakeNotifications {
     state: Mutex<State>,
     signal: Arc<EventSignal>,
+    opened: Arc<Signal<WatchOpenedResult>>,
 }
 
 impl Default for FakeNotifications {
@@ -48,12 +52,14 @@ impl Default for FakeNotifications {
                 posted: Vec::new(),
                 shown: BTreeMap::new(),
                 events: VecDeque::new(),
+                opened: None,
                 clock_ms: 0.0,
                 groups: BTreeMap::new(),
                 draws: Vec::new(),
                 wakeups: Vec::new(),
             }),
             signal: Arc::default(),
+            opened: Arc::default(),
         }
     }
 }
@@ -134,14 +140,14 @@ impl FakeNotifications {
 
     /// Taps the body.
     pub fn tap(&self, id: &str) -> Option<Tap> {
-        self.open(id, |notice| {
+        self.open(id, None, |notice| {
             Some((notice.route.clone()?, notice.params.clone()))
         })
     }
 
     /// Taps a `route` button.
     pub fn tap_action(&self, id: &str, action: &str) -> Option<Tap> {
-        self.open(id, |notice| {
+        self.open(id, Some(action), |notice| {
             let button = button(notice, action, PostArgsActionsKind::Route)?;
             Some((button.route.clone()?, button.params.clone()))
         })
@@ -150,6 +156,7 @@ impl FakeNotifications {
     fn open(
         &self,
         id: &str,
+        action: Option<&str>,
         target: impl FnOnce(&PostArgs) -> Option<(String, Option<BTreeMap<String, String>>)>,
     ) -> Option<Tap> {
         let mut state = self.state();
@@ -158,10 +165,25 @@ impl FakeNotifications {
         if notice.auto_cancel.unwrap_or(true) {
             state.shown.remove(id);
         }
-        Some(Tap {
-            route,
-            params: params.unwrap_or_default(),
-        })
+        let params = params.unwrap_or_default();
+        let opened = WatchOpenedResult {
+            id: id.rsplit('/').next().unwrap_or(id).into(),
+            source: WatchOpenedResultSource::Local,
+            action: action.map(Into::into),
+            route: Some(route.clone()),
+            params: params.clone(),
+            at_ms: state.clock_ms,
+        };
+        drop(state);
+        self.set_opened(opened);
+        Some(Tap { route, params })
+    }
+
+    /// Opens the app with a notification, such as one of a push message. Without a stream it waits
+    /// for one, and a later tap replaces it.
+    pub fn set_opened(&self, opened: WatchOpenedResult) {
+        let taken = self.opened.send(&opened);
+        self.state().opened = (!taken).then_some(opened);
     }
 }
 
@@ -212,6 +234,16 @@ impl Notifications for FakeNotifications {
     }
     fn watch_events(&self) -> Result<(), ModuleFault> {
         self.signal.notify(self.pending_events() as u32);
+        Ok(())
+    }
+    fn opened(&self) -> Arc<Signal<WatchOpenedResult>> {
+        self.opened.clone()
+    }
+    fn watch_opened(&self) -> Result<(), ModuleFault> {
+        let waiting = self.state().opened.take();
+        if let Some(opened) = waiting {
+            self.set_opened(opened);
+        }
         Ok(())
     }
 }

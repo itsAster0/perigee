@@ -51,13 +51,19 @@ public final class BackgroundJobs: @unchecked Sendable {
     private let store: UserDefaults
     private let lock = NSLock()
     private var running: [String: JobRun] = [:]
+    /// The runs of `wake`, each with what follows it.
+    private var awake: [String: Wake?] = [:]
+    /// A process runs one job engine at a time and refuses a second one.
+    private let worker = DispatchQueue(label: "dev.perigee.background", qos: .userInitiated)
+    /// iOS suspends the app about 30 seconds after a push message.
+    var wakeLimit: TimeInterval = 25
     private let submit: (String, Bool, Int64) -> Bool
     private let remove: (String) -> Void
     private let execute: Execute
 
     init(slots: [String: String], store: UserDefaults, submit: @escaping (String, Bool, Int64) -> Bool,
          cancel: @escaping (String) -> Void, execute: @escaping Execute) {
-        precondition((1...8).contains(slots.count) && Set(slots.values).count == slots.count)
+        precondition(slots.count <= 8 && Set(slots.values).count == slots.count)
         self.slots = slots
         self.store = store
         self.submit = submit
@@ -86,6 +92,68 @@ public final class BackgroundJobs: @unchecked Sendable {
             running[job.id]?.stop()
             store.set(data, forKey: key(job.id))
             return true
+        }
+    }
+
+    private struct Wake {
+        var job: Job
+        var hash: String
+        var stopAt: DispatchTime
+        var done: [@Sendable (Bool) -> Void]
+    }
+
+    /// Calls back once, with the first answer.
+    private final class Answer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done: [@Sendable (Bool) -> Void]
+        init(_ done: [@Sendable (Bool) -> Void]) { self.done = done }
+        func callAsFunction(_ success: Bool) {
+            let waiting = lock.withLock {
+                defer { done = [] }
+                return done
+            }
+            for done in waiting { done(success) }
+        }
+    }
+
+    /// Runs `job` once, right now, in the time that iOS gives the app for a push message. It takes no
+    /// slot and leaves no record. If one with this ID runs, this one follows it, so no message is
+    /// missed. `done` gets whether the job succeeded, after 25 seconds at the latest. It is stopped then.
+    public func wake(_ job: Job, hash: String, done: @escaping @Sendable (Bool) -> Void) {
+        var next = Wake(job: job, hash: hash, stopAt: .now() + wakeLimit, done: [done])
+        let first = lock.withLock {
+            guard let waiting = awake[job.id] else {
+                awake[job.id] = .some(nil)
+                return true
+            }
+            if let waiting {
+                next.done = waiting.done + next.done
+                next.stopAt = waiting.stopAt
+            }
+            awake[job.id] = next
+            return false
+        }
+        if first { run(next) }
+    }
+
+    private func run(_ wake: Wake) {
+        let run = JobRun(Record(job: wake.job, hash: wake.hash))
+        let answer = Answer(wake.done)
+        let stop = DispatchWorkItem {
+            run.stop()
+            answer(false)
+        }
+        DispatchQueue.global().asyncAfter(deadline: wake.stopAt, execute: stop)
+        worker.async {
+            let outcome = run.stopped ? Outcome("retry") : self.execute(wake.job, wake.hash, run)
+            stop.cancel()
+            let next = self.lock.withLock { () -> Wake? in
+                let next = self.awake[wake.job.id] ?? nil
+                self.awake[wake.job.id] = next == nil ? nil : .some(nil)
+                return next
+            }
+            if let next { self.run(next) }
+            answer(outcome.result == "success" && !run.stopped)
         }
     }
 
@@ -160,7 +228,7 @@ public final class BackgroundJobs: @unchecked Sendable {
                     return
                 }
                 task.expirationHandler = { run.stop() }
-                DispatchQueue.global(qos: .utility).async {
+                self.worker.async {
                     let result = self.execute(run.record.job, run.record.hash, run)
                     let success = self.finish(run, result)
                     task.expirationHandler = nil

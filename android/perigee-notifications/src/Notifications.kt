@@ -133,6 +133,17 @@ class AndroidNotifications(
         thread(name = "perigee-presses") { eventLog.watch(SavedEvents(app), listener) }
     }
 
+    /**
+     * Replaces the listener of this process. It gets the latest tap that none has taken, and each
+     * later one, and returns whether it took it.
+     */
+    fun watchOpened(listener: (Opening) -> Boolean) {
+        thread(name = "perigee-opened") { openings.watch(listener) }
+    }
+
+    /** Reports the tap on a notification that this class didn't post, such as one of a push. */
+    fun opened(opening: Opening) = openings.add(opening)
+
     private fun cancelAlarm(id: String) {
         PendingIntent.getBroadcast(app, 0, app.alarm(id),
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)?.let {
@@ -187,6 +198,9 @@ class AndroidNotifications(
             opened
         }
         enqueue(opened.route, opened.params)
+        val now = System.currentTimeMillis()
+        // A tap on a frame names the frame, not its group.
+        opened(Opening(id.substringAfterLast('/'), false, intent.data?.fragment, opened.route, opened.params, now))
         return true
     }
 
@@ -212,12 +226,14 @@ class NotificationAlarm : BroadcastReceiver() {
 /** The host buffers a cold tap until its deep-link consumer attaches. */
 fun AndroidNotifications.tap(intent: Intent, host: NativeIntegrationHost): EventDispatchResult? {
     var result: EventDispatchResult? = null
-    tap(intent) { route, params ->
-        result = host.dispatchEvent(NativeEvent(
-            "@perigee/notifications/tap",
-            Value.record("route" to Value.Str(route), "params" to Value.Record(params.mapValues { Value.Str(it.value) })),
-            System.currentTimeMillis() + 300_000,
-        ))
-    }
+    tap(intent) { route, params -> result = host.openRoute(route, params) }
     return result
 }
+
+/** Hands a tap to the app's link handler. */
+fun NativeIntegrationHost.openRoute(route: String, params: Map<String, String>): EventDispatchResult =
+    dispatchEvent(NativeEvent(
+        "@perigee/notifications/tap",
+        Value.record("route" to Value.Str(route), "params" to Value.Record(params.mapValues { Value.Str(it.value) })),
+        System.currentTimeMillis() + 300_000,
+    ))

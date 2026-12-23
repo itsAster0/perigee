@@ -1,56 +1,76 @@
-//! Wakes `watch_events` streams. Hosts store the presses themselves.
-use crate::Notifications;
-use crate::modules::{Sender, Stream, Update, notifications::WatchEventsResult};
+//! Wakes the module's streams. Hosts store what they report themselves.
+use crate::modules::{ModuleValue, Sender, Stream, Update, notifications::WatchEventsResult};
 use perigee_sdk::StreamControl;
+use perigee_types::ModuleFault;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-#[derive(Default)]
-struct State {
+struct State<T> {
     next_id: u64,
-    watchers: Vec<(u64, Sender<WatchEventsResult>)>,
+    watchers: Vec<(u64, Sender<T>)>,
 }
 
-/// Fans the pending count out to every open `watch_events` stream.
-#[derive(Default)]
-pub struct EventSignal(Mutex<State>);
+/// Fans items out to every open stream of one kind. It only queues, so any thread may use it.
+pub struct Signal<T>(Mutex<State<T>>);
 
-impl EventSignal {
-    fn state(&self) -> MutexGuard<'_, State> {
+/// Reports the pending count to every open `watch_events` stream.
+pub type EventSignal = Signal<WatchEventsResult>;
+
+impl<T> Default for Signal<T> {
+    fn default() -> Self {
+        Self(Mutex::new(State {
+            next_id: 0,
+            watchers: Vec::new(),
+        }))
+    }
+}
+
+impl<T> Signal<T> {
+    fn state(&self) -> MutexGuard<'_, State<T>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
 
-    /// Tells every stream how many presses are stored. It only queues, so any thread may call it.
-    pub fn notify(&self, pending: u32) {
-        if pending == 0 {
-            return;
-        }
-        let pending = f64::from(pending);
-        (self.state().watchers).retain(|(_, sender)| {
-            sender
-                .try_send(Update::Item(WatchEventsResult { pending }))
-                .is_ok()
-        });
+impl<T: ModuleValue + Clone> Signal<T> {
+    /// Returns whether any stream took the item.
+    pub fn send(&self, item: &T) -> bool {
+        let mut state = self.state();
+        (state.watchers).retain(|(_, sender)| sender.try_send(Update::Item(item.clone())).is_ok());
+        !state.watchers.is_empty()
     }
 }
 
-struct Watch(Arc<EventSignal>, u64);
+impl EventSignal {
+    /// Tells every stream how many presses are stored.
+    pub fn notify(&self, pending: u32) {
+        if pending > 0 {
+            self.send(&WatchEventsResult {
+                pending: f64::from(pending),
+            });
+        }
+    }
+}
 
-impl StreamControl for Watch {
+struct Watch<T>(Arc<Signal<T>>, u64);
+
+impl<T: Send + 'static> StreamControl for Watch<T> {
     fn cancel(&mut self) {
         self.0.state().watchers.retain(|(id, _)| *id != self.1);
     }
 }
 
-impl Drop for Watch {
+impl<T> Drop for Watch<T> {
     fn drop(&mut self) {
-        self.cancel();
+        self.0.state().watchers.retain(|(id, _)| *id != self.1);
     }
 }
 
-pub(crate) fn watch(host: Arc<dyn Notifications>) -> Stream<WatchEventsResult> {
+/// `start` asks the host to report what waits already.
+pub(crate) fn watch<T: ModuleValue + Clone + Send + 'static>(
+    signal: Arc<Signal<T>>,
+    start: impl FnOnce() -> Result<(), ModuleFault> + Send + 'static,
+) -> Stream<T> {
     Stream::ordered(move |sender, _| {
-        let signal = host.signal();
-        // Listen first, so that a press during the call below isn't missed.
+        // Listen first, so that an item during the call below isn't missed.
         let id = {
             let mut state = signal.state();
             state.next_id += 1;
@@ -58,7 +78,7 @@ pub(crate) fn watch(host: Arc<dyn Notifications>) -> Stream<WatchEventsResult> {
             state.watchers.push((id, sender.clone()));
             id
         };
-        if let Err(fault) = host.watch_events() {
+        if let Err(fault) = start() {
             let _ = sender.try_send(Update::Closed(Some(fault)));
         }
         Box::new(Watch(signal, id))

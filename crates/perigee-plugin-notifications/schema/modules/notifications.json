@@ -1,13 +1,13 @@
 {
   "module": "@perigee/notifications",
   "version": "1.0",
-  "doc": "Local notifications",
+  "doc": "Local notifications and push messages",
   "grants": [
     "notifications.use"
   ],
   "limits": {
     "max_arg_bytes": 262144,
-    "max_result_bytes": 131072,
+    "max_result_bytes": 524288,
     "default_timeout_ms": 35000
   },
   "ops": [
@@ -477,6 +477,113 @@
         "group": "string"
       },
       "result": "bool"
+    },
+    {
+      "id": 11,
+      "name": "watch_opened",
+      "mode": "ordered",
+      "grants": [],
+      "doc": "Reports each notification that the user opened the app with, also one tapped before this call. `id` is the one it was posted with, or the message ID of a push. `action` is the button. Treat `route` and `params` of a push like a link from the web. Needs UI.",
+      "args": {},
+      "result": {
+        "record": {
+          "id": "string",
+          "source": {
+            "choice": [
+              "local",
+              "push"
+            ]
+          },
+          "action": {
+            "optional": "string"
+          },
+          "route": {
+            "optional": "string"
+          },
+          "params": {
+            "map": "string"
+          },
+          "at_ms": "number"
+        }
+      }
+    },
+    {
+      "id": 12,
+      "name": "token",
+      "mode": "async",
+      "grants": [],
+      "doc": "The address of this app for push messages, or nil if the host has no push set up. Registers first if needed. Raises `unavailable` if that fails, for example without a network.",
+      "args": {},
+      "result": {
+        "optional": {
+          "record": {
+            "token": "string",
+            "service": {
+              "choice": [
+                "fcm",
+                "apns"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 13,
+      "name": "watch_token",
+      "mode": "ordered",
+      "grants": [],
+      "doc": "Reports the token soon and again whenever it changes. Reports nothing if the host has no push set up.",
+      "args": {},
+      "result": {
+        "record": {
+          "token": "string",
+          "service": {
+            "choice": [
+              "fcm",
+              "apns"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 14,
+      "name": "drain_messages",
+      "mode": "async",
+      "grants": [],
+      "doc": "Takes the stored push messages, oldest first. Each one is returned at most once.",
+      "args": {},
+      "result": {
+        "list": {
+          "record": {
+            "id": "string",
+            "title": {
+              "optional": "string"
+            },
+            "body": {
+              "optional": "string"
+            },
+            "data": {
+              "map": "string"
+            },
+            "at_ms": "number"
+          }
+        }
+      }
+    },
+    {
+      "id": 15,
+      "name": "watch_messages",
+      "mode": "ordered",
+      "grants": [],
+      "doc": "Reports the stored push messages when some wait already and after each new one that arrives while the app is visible. Call drain_messages to take them. Other messages start the host's push job.",
+      "args": {},
+      "result": {
+        "record": {
+          "pending": "number"
+        }
+      }
     }
   ]
 }

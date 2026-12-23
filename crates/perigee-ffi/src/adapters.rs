@@ -619,12 +619,13 @@ macro_rules! platform_notifications {
         pub mod platform_notifications {
             use perigee_ffi::{PerigeeHostError, export};
             use perigee_plugin_notifications::{
-                EventSignal, Frame, FrameSet, Notifications,
+                EventSignal, Frame, FrameSet, Notifications, Signal,
                 modules::notifications::{
                     ChannelArgs, DrainEventsResult, DrainEventsResultItem, PostArgs,
                     PostArgsActions, PostArgsActionsKind, PostArgsBodyToneTone, PostArgsProgress,
                     PostArgsProgressPointTones, PostArgsProgressSegmentTones,
-                    PostArgsTitleToneTone, PromotedStatusResult,
+                    PostArgsTitleToneTone, PromotedStatusResult, WatchOpenedResult,
+                    WatchOpenedResultSource,
                 },
             };
             use perigee_types::ModuleFault;
@@ -708,6 +709,18 @@ macro_rules! platform_notifications {
                 pub supported: bool,
                 pub allowed: bool,
             }
+            /// What the user opened the app with. A push has its message ID as `id`.
+            #[boltffi::data]
+            #[derive(Clone)]
+            pub struct OpenedNotification {
+                pub id: String,
+                pub push: bool,
+                pub action: Option<String>,
+                pub route: Option<String>,
+                pub keys: Vec<String>,
+                pub values: Vec<String>,
+                pub at_ms: i64,
+            }
             /// One look of a notification, on screen from `from_ms` until just before `end_ms`.
             #[boltffi::data]
             #[derive(Clone)]
@@ -741,6 +754,9 @@ macro_rules! platform_notifications {
                 /// Calls `notification_pressed` with the stored count, soon and after each press.
                 /// Returns at once, because it runs on the engine thread.
                 fn watch_events(&self) -> Result<(), PerigeeHostError>;
+                /// Calls `notification_opened` with the latest tap that nobody has taken, and with
+                /// each later one. Returns at once, because it runs on the engine thread.
+                fn watch_opened(&self) -> Result<(), PerigeeHostError>;
                 fn promoted_status(&self) -> Result<PromotedNotifications, PerigeeHostError>;
             }
 
@@ -753,6 +769,29 @@ macro_rules! platform_notifications {
             #[export]
             pub fn notification_pressed(pending: i32) {
                 signal().notify(pending.max(0) as u32);
+            }
+            fn opened() -> &'static Arc<Signal<WatchOpenedResult>> {
+                static OPENED: OnceLock<Arc<Signal<WatchOpenedResult>>> = OnceLock::new();
+                OPENED.get_or_init(Arc::default)
+            }
+            /// Returns whether an open `watch_opened` took it. Otherwise the host keeps it for the
+            /// next `watch_opened` call. It only queues, so any thread may call it.
+            #[export]
+            pub fn notification_opened(notification: OpenedNotification) -> bool {
+                opened().send(&WatchOpenedResult {
+                    id: notification.id,
+                    source: if notification.push {
+                        WatchOpenedResultSource::Push
+                    } else {
+                        WatchOpenedResultSource::Local
+                    },
+                    action: notification.action,
+                    route: notification.route,
+                    params: (notification.keys.into_iter())
+                        .zip(notification.values)
+                        .collect(),
+                    at_ms: notification.at_ms as f64,
+                })
             }
 
             pub struct HostNotifications(pub Arc<dyn PlatformNotifications>);
@@ -935,6 +974,112 @@ macro_rules! platform_notifications {
                 }
                 fn watch_events(&self) -> Result<(), ModuleFault> {
                     self.0.watch_events().map_err(host_fault)
+                }
+                fn opened(&self) -> Arc<Signal<WatchOpenedResult>> {
+                    opened().clone()
+                }
+                fn watch_opened(&self) -> Result<(), ModuleFault> {
+                    self.0.watch_opened().map_err(host_fault)
+                }
+            }
+        }
+    };
+}
+
+/// Push messages for `@perigee/notifications`, from FCM or APNs.
+#[macro_export]
+macro_rules! platform_push {
+    () => {
+        pub mod platform_push {
+            use perigee_ffi::{PerigeeHostError, export};
+            use perigee_plugin_notifications::{
+                Push, PushService, PushSignals, PushToken,
+                modules::notifications::{DrainMessagesResult, DrainMessagesResultItem},
+            };
+            use perigee_types::ModuleFault;
+            use std::sync::{Arc, OnceLock};
+
+            /// `keys` and `values` are the pairs of the message's data.
+            #[boltffi::data]
+            #[derive(Clone)]
+            pub struct PlatformPushMessage {
+                pub id: String,
+                pub title: Option<String>,
+                pub body: Option<String>,
+                pub keys: Vec<String>,
+                pub values: Vec<String>,
+                pub at_ms: i64,
+            }
+            #[export]
+            pub trait PlatformPush: Send + Sync {
+                /// None if push isn't set up. May wait for the registration.
+                fn token(&self) -> Result<Option<String>, PerigeeHostError>;
+                /// Calls `push_token_changed` with the current token once there is one, and with
+                /// each new one. Returns at once, because it runs on the engine thread.
+                fn watch_token(&self) -> Result<(), PerigeeHostError>;
+                /// Clears the stored messages before returning them.
+                fn drain_messages(&self) -> Result<Vec<PlatformPushMessage>, PerigeeHostError>;
+                /// Calls `push_message_stored` with the stored count if some wait, and after each
+                /// new one while the app is visible. Returns at once, like `watch_token`.
+                fn watch_messages(&self) -> Result<(), PerigeeHostError>;
+            }
+
+            /// Messages belong to the process, so every engine in it shares these signals.
+            fn signals() -> &'static Arc<PushSignals> {
+                static SIGNALS: OnceLock<Arc<PushSignals>> = OnceLock::new();
+                SIGNALS.get_or_init(Arc::default)
+            }
+            fn push_token(token: String) -> PushToken {
+                PushToken {
+                    token,
+                    service: if cfg!(target_os = "android") {
+                        PushService::Fcm
+                    } else {
+                        PushService::Apns
+                    },
+                }
+            }
+            /// It only queues, so any thread may call it.
+            #[export]
+            pub fn push_token_changed(token: String) {
+                signals().token(push_token(token));
+            }
+            /// Returns whether an open `watch_messages` heard it. Otherwise the host starts a job.
+            /// It only queues, so any thread may call it.
+            #[export]
+            pub fn push_message_stored(pending: i32) -> bool {
+                signals().messages(pending.max(0) as u32)
+            }
+
+            pub struct HostPush(pub Arc<dyn PlatformPush>);
+            fn host_fault(_: PerigeeHostError) -> ModuleFault {
+                ModuleFault::unavailable("push unavailable")
+            }
+            impl Push for HostPush {
+                fn token(&self) -> Result<Option<PushToken>, ModuleFault> {
+                    Ok(self.0.token().map_err(host_fault)?.map(push_token))
+                }
+                fn watch_token(&self) -> Result<(), ModuleFault> {
+                    self.0.watch_token().map_err(host_fault)
+                }
+                fn drain_messages(&self) -> Result<DrainMessagesResult, ModuleFault> {
+                    let messages = self.0.drain_messages().map_err(host_fault)?;
+                    Ok(messages
+                        .into_iter()
+                        .map(|message| DrainMessagesResultItem {
+                            id: message.id,
+                            title: message.title,
+                            body: message.body,
+                            data: message.keys.into_iter().zip(message.values).collect(),
+                            at_ms: message.at_ms as f64,
+                        })
+                        .collect())
+                }
+                fn watch_messages(&self) -> Result<(), ModuleFault> {
+                    self.0.watch_messages().map_err(host_fault)
+                }
+                fn signals(&self) -> Arc<PushSignals> {
+                    signals().clone()
                 }
             }
         }

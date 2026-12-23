@@ -156,6 +156,7 @@ fn frames_cross_with_their_end_or_as_unsupported() {
         fn cancel(&self, _: String) -> Result<bool, PerigeeHostError> { unreachable!() }
         fn drain_events(&self) -> Result<Vec<NotificationPress>, PerigeeHostError> { unreachable!() }
         fn watch_events(&self) -> Result<(), PerigeeHostError> { unreachable!() }
+        fn watch_opened(&self) -> Result<(), PerigeeHostError> { unreachable!() }
         fn promoted_status(&self) -> Result<PromotedNotifications, PerigeeHostError> { unreachable!() }
     }
 
@@ -224,6 +225,68 @@ fn frames_cross_with_their_end_or_as_unsupported() {
         host.permission(false).map_err(code),
         Err(FaultCode::Unavailable)
     );
+}
+
+perigee_ffi::platform_push!();
+
+#[test]
+fn push_messages_cross_and_a_failure_is_unavailable() {
+    use perigee_ffi::PerigeeHostError;
+    use perigee_plugin_notifications::{Push, PushService};
+    use platform_push::{
+        HostPush, PlatformPush, PlatformPushMessage, push_message_stored, push_token_changed,
+    };
+
+    struct Host {
+        token: Result<Option<String>, PerigeeHostError>,
+    }
+    impl PlatformPush for Host {
+        fn token(&self) -> Result<Option<String>, PerigeeHostError> {
+            self.token.clone()
+        }
+        fn watch_token(&self) -> Result<(), PerigeeHostError> {
+            Err(PerigeeHostError::Unavailable)
+        }
+        fn drain_messages(&self) -> Result<Vec<PlatformPushMessage>, PerigeeHostError> {
+            Ok(vec![PlatformPushMessage {
+                id: "1".into(),
+                title: Some("Hi".into()),
+                body: None,
+                keys: vec!["b".into(), "a".into()],
+                values: vec!["2".into(), "1".into()],
+                at_ms: 5,
+            }])
+        }
+        fn watch_messages(&self) -> Result<(), PerigeeHostError> {
+            Ok(())
+        }
+    }
+    let host = |token| HostPush(std::sync::Arc::new(Host { token }));
+    let push = host(Ok(Some("abc".into())));
+    let token = push.token().unwrap().unwrap();
+    assert_eq!(
+        (token.token.as_str(), token.service),
+        ("abc", PushService::Apns)
+    );
+    assert_eq!(host(Ok(None)).token(), Ok(None));
+    let failed = host(Err(PerigeeHostError::Unavailable));
+    assert_eq!(failed.token().unwrap_err().code.name(), "unavailable");
+    assert_eq!(push.watch_token().unwrap_err().code.name(), "unavailable");
+
+    let [message] = &push.drain_messages().unwrap()[..] else {
+        panic!("one message");
+    };
+    assert_eq!(
+        (message.title.as_deref(), message.body.as_deref()),
+        (Some("Hi"), None)
+    );
+    assert_eq!(
+        (message.data["a"].as_str(), message.data["b"].as_str()),
+        ("1", "2")
+    );
+    // Nobody listens, so the host has to start a job.
+    push_token_changed("abc".into());
+    assert!(!push_message_stored(1));
 }
 
 perigee_ffi::platform_background!();

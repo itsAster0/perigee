@@ -3,8 +3,10 @@
 mod host;
 use perigee_core::Manual;
 use perigee_plugin_notifications::{
-    EventSignal, MAX_EVENTS, Notifications, NotificationsPlugin,
-    modules::notifications::{ChannelArgs, DrainEventsResult, PostArgs, PromotedStatusResult},
+    EventSignal, MAX_EVENTS, Notifications, NotificationsPlugin, Signal,
+    modules::notifications::{
+        ChannelArgs, DrainEventsResult, PostArgs, PromotedStatusResult, WatchOpenedResult,
+    },
     testing::{FakeNotifications, Tap},
 };
 use perigee_types::ModuleFault;
@@ -581,6 +583,12 @@ impl Notifications for Plain {
     fn cancel(&self, id: String) -> Result<bool, ModuleFault> { self.0.cancel(id) }
     fn drain_events(&self) -> Result<DrainEventsResult, ModuleFault> { self.0.drain_events() }
     fn promoted_status(&self) -> Result<PromotedStatusResult, ModuleFault> { self.0.promoted_status() }
+    fn opened(&self) -> Arc<Signal<WatchOpenedResult>> {
+        Arc::default()
+    }
+    fn watch_opened(&self) -> Result<(), ModuleFault> {
+        Ok(())
+    }
     fn signal(&self) -> Arc<EventSignal> { self.0.signal() }
     fn watch_events(&self) -> Result<(), ModuleFault> { self.0.watch_events() }
 }
