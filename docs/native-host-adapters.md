@@ -195,8 +195,9 @@ Wrap `AndroidDeviceKeyProvider(context.noBackupFilesDir, alias)` or
 `PerigeeKeychainKeyProvider(service: service, account: account)` in
 `HostDeviceKey`. Use one alias or service and account per store and generation.
 Keep the store out of backups. Android wraps the master with a Keystore AES
-key. Keychain access requires an unlocked device. The master crosses into
-Rust when opening the store. Propagate failures and keep the store closed.
+key. Keychain access requires an unlocked device. iOS runs most background jobs
+while it is locked, so give the key of a store that they open
+`availableWhileLocked: true`. The master crosses into Rust when opening the store. Propagate failures and keep the store closed.
 
 The PGD1 envelope uses a fresh 24-byte OS nonce, a keyed BLAKE3 output stream
 and an independent keyed BLAKE3 tag over the length-prefixed storage key,
@@ -204,6 +205,40 @@ version, nonce and ciphertext. This custom format has no external security
 review. It does not detect deletion or rollback. To rotate, migrate to a
 new store under a new alias, publish it atomically and retire the old key
 only after verification.
+
+## Signing keys
+
+`@perigee/crypto` makes Ed25519 keys and signs with them. A pack names a key and never sees it.
+Select `crates/perigee-plugin-crypto` and grant `crypto.sign`:
+
+```rust
+let cipher = DeviceKeyCipher::new(&HostDeviceKey(key))?;
+let secrets = SecretFile::new(dir.join("keys.json"), Arc::new(cipher));
+builder.plugin(CryptoPlugin::new(Arc::new(secrets)))
+```
+
+```lua
+local crypto = require("@perigee/crypto")
+local key = ui.await(crypto.create_key({ name = "device" })) -- { public_key, created }
+local signature = ui.await(crypto.sign({ name = "device", text = challenge }))
+```
+
+- Public keys and signatures are base64url without padding. `sign` takes `text`, or bytes as
+  `base64` in either alphabet.
+- `create_key` never replaces a key. It returns the one that is there with `created = false`.
+- Any pack with the grant can use every key of its `CryptoPlugin`. To keep two packs apart, give
+  each its own file.
+- For a job, register the plugin with the same file in the job's engine too. The app and its jobs
+  must run in one process.
+- On iOS, a key with `availableWhileLocked` still can't be read between a restart and the first
+  unlock. `DeviceKeyCipher::new` fails then, so let the host end the job with `retry`.
+- Keep the file out of backups. A key that was restored on another device can't be read, and every
+  call but `delete_key` raises `unavailable` for it. Delete it, make a new one and register that.
+- A key is in the app's memory while it signs. The Secure Enclave and older Android versions have
+  no Ed25519.
+
+Other Rust plugins can keep small secrets the same way. Take an `Arc<dyn SecretStore>` from
+`perigee-sdk`, and use its `MemorySecrets` in tests.
 
 ## Local notifications
 

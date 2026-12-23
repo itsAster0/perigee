@@ -14,6 +14,7 @@ pub mod modules;
 mod backend;
 mod cipher;
 mod device_cipher;
+mod secrets;
 pub use device_cipher::{DeviceKeyCipher, DeviceKeyProvider};
 
 use std::collections::BTreeMap;
@@ -30,6 +31,7 @@ use crate::modules::{StorageAdapter, StorageModule, storage};
 
 pub use crate::backend::{AtomicFileBackend, KvBackend, MemoryBackend};
 pub use crate::cipher::{NoopCipher, StorageCipher};
+pub use crate::secrets::SecretFile;
 
 /// Default store name used by plain `@perigee/storage` operations when `store` is omitted.
 pub const DEFAULT_PLAIN_STORE: &str = "default";

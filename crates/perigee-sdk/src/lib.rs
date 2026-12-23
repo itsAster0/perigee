@@ -13,6 +13,7 @@ pub mod limits;
 pub mod module;
 pub mod observer;
 mod registry;
+pub mod secrets;
 pub mod sockets;
 
 pub use bundle::{BundleProvider, BundleRequest, ProviderError};
@@ -36,6 +37,7 @@ pub use registry::{
     DesignSelection, Plugin, PluginError, Registrar, Registry, RegistryBuilder, RegistryError,
     Renderer, Scripts,
 };
+pub use secrets::{MemorySecrets, SecretError, SecretStore};
 pub use sockets::{
     AfterClose, SocketError, SocketErrorKind, SocketEvent, SocketEvents, SocketMessage,
     SocketReconnect, SocketRequest, WebSocket, WebSockets,

@@ -5,10 +5,15 @@ import Security
 public struct PerigeeKeychainKeyProvider: Sendable {
     let service: String
     let account: String
+    let availableWhileLocked: Bool
 
-    public init(service: String, account: String) {
+    /// Background jobs mostly run while the device is locked. A store that they open needs
+    /// `availableWhileLocked`: its key can be read from the first unlock after a restart on.
+    /// It counts when the key is made. A key that exists keeps its protection.
+    public init(service: String, account: String, availableWhileLocked: Bool = false) {
         self.service = service
         self.account = account
+        self.availableWhileLocked = availableWhileLocked
     }
 
     public func loadOrCreate() throws -> Data {
@@ -30,7 +35,9 @@ public struct PerigeeKeychainKeyProvider: Sendable {
             return key
         }, insert: { key in
             var item = identity
-            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            item[kSecAttrAccessible as String] = availableWhileLocked
+                ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                : kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             item[kSecValueData as String] = key
             return SecItemAdd(item as CFDictionary, nil)
         })

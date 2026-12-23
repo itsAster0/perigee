@@ -1,0 +1,21 @@
+[package]
+name = "perigee-plugin-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+ed25519-dalek.workspace = true
+perigee-sdk.workspace = true
+perigee-types.workspace = true
+
+[dev-dependencies]
+perigee-builtins.workspace = true
+perigee-core.workspace = true
+perigee-luau.workspace = true
+perigee-pack.workspace = true
+perigee-plugin-storage = { path = "../perigee-plugin-storage" }
+perigee-test.workspace = true
+proptest.workspace = true

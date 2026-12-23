@@ -1,0 +1,53 @@
+{
+  "module": "@perigee/crypto",
+  "version": "1.0",
+  "doc": "Signing keys that stay in secure storage. A pack uses them by name and never sees one.",
+  "grants": ["crypto.sign"],
+  "limits": {
+    "max_arg_bytes": 1048576,
+    "max_result_bytes": 1024
+  },
+  "ops": [
+    {
+      "id": 1,
+      "name": "create_key",
+      "mode": "async",
+      "doc": "Makes a key and keeps it under `name`, or finds the one that is already there and returns `created = false`. `name` holds up to 64 letters, digits, `.`, `_` and `-`. The public key is base64url without padding.",
+      "args": {
+        "name": "string",
+        "algorithm": { "optional": { "choice": ["ed25519"] } }
+      },
+      "result": {
+        "record": { "public_key": "string", "created": "bool" }
+      }
+    },
+    {
+      "id": 2,
+      "name": "public_key",
+      "mode": "async",
+      "doc": "The public key in base64url without padding, or nil if there is no key with this name. Raises `unavailable` for a key that this device can't decrypt.",
+      "args": { "name": "string" },
+      "result": { "optional": "string" }
+    },
+    {
+      "id": 3,
+      "name": "sign",
+      "mode": "async",
+      "doc": "Signs the bytes of `text`, or those that `base64` stands for, in either alphabet. Returns the signature in base64url without padding. Raises `invalid_argument` if there is no key with this name.",
+      "args": {
+        "name": "string",
+        "text": { "optional": "string" },
+        "base64": { "optional": "string" }
+      },
+      "result": "string"
+    },
+    {
+      "id": 4,
+      "name": "delete_key",
+      "mode": "async",
+      "doc": "Forgets a key for good. Returns whether there was one.",
+      "args": { "name": "string" },
+      "result": "bool"
+    }
+  ]
+}

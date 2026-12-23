@@ -20,6 +20,10 @@ exceptions = [
   { crate = "argh", allow = ["BSD-3-Clause"] },
   { crate = "argh_derive", allow = ["BSD-3-Clause"] },
   { crate = "argh_shared", allow = ["BSD-3-Clause"] },
+  # Only @perigee/crypto links these. Apps that ship it include their notices.
+  { crate = "curve25519-dalek", allow = ["BSD-3-Clause"] },
+  { crate = "ed25519-dalek", allow = ["BSD-3-Clause"] },
+  { crate = "subtle", allow = ["BSD-3-Clause"] },
 ]
 
 [sources]

@@ -17,10 +17,10 @@ use perigee_core::{
 use perigee_luau::LuauFactory;
 use perigee_pack::{PackSource, bundle};
 use perigee_plugin_storage::{
-    AtomicFileBackend, KvBackend, MemoryBackend, NoopCipher, StorageCipher, StorageError,
-    StoragePlugin, StoreDefinition, StoreLimits,
+    AtomicFileBackend, DeviceKeyCipher, DeviceKeyProvider, KvBackend, MemoryBackend, NoopCipher,
+    SecretFile, StorageCipher, StorageError, StoragePlugin, StoreDefinition, StoreLimits,
 };
-use perigee_sdk::SDK_VERSION;
+use perigee_sdk::{SDK_VERSION, SecretError, SecretStore};
 use perigee_test::{FakeMeasurer, ManualClock};
 use perigee_types::env::{ControlMetrics, Metrics};
 use perigee_types::pack::{PackKind, PackManifest};
@@ -454,4 +454,47 @@ fn atomic_file_backend_rejects_corrupt_files_and_rolls_back_oversized_writes() {
     // In-memory state rolled back cleanly after flush failure.
     assert_eq!(backend.get("big").unwrap(), None);
     assert_eq!(backend.get("k").unwrap(), Some(b"small".to_vec()));
+}
+
+#[test]
+fn a_secret_file_keeps_secrets_and_never_replaces_one() {
+    struct Device(u8);
+    impl DeviceKeyProvider for Device {
+        fn load_or_create(&self) -> Result<[u8; 32], StorageError> {
+            Ok([self.0; 32])
+        }
+    }
+    let dir = TempDir::new("secrets");
+    let path = dir.path().join("keys/keys.json");
+    let open = |device| {
+        let cipher = DeviceKeyCipher::new(&Device(device)).unwrap();
+        SecretFile::new(&path, Arc::new(cipher))
+    };
+    assert_eq!(open(1).load("a"), Ok(None));
+    assert_eq!(open(1).add("a", b"first secret"), Ok(true));
+    assert_eq!(open(1).add("a", b"second secret"), Ok(false));
+    assert_eq!(open(1).load("a"), Ok(Some(b"first secret".to_vec())));
+    let stored = fs::read_to_string(&path).unwrap();
+    assert!(!stored.contains("secret"));
+
+    // Another device can neither read nor replace it. It can only delete it.
+    assert_eq!(open(2).load("a"), Err(SecretError::Unavailable));
+    assert_eq!(open(2).add("a", b"third secret"), Ok(false));
+    assert_eq!(fs::read_to_string(&path).unwrap(), stored);
+    assert_eq!(open(2).delete("a"), Ok(true));
+    assert_eq!(open(1).load("a"), Ok(None));
+    assert_eq!(open(1).delete("a"), Ok(false));
+
+    let file = open(1);
+    for n in 0..256 {
+        assert_eq!(file.add(&n.to_string(), b"x"), Ok(true));
+    }
+    assert_eq!(file.add("one more", b"x"), Err(SecretError::Full));
+    assert_eq!(file.load("255"), Ok(Some(b"x".to_vec())));
+
+    // A broken file is no empty one.
+    fs::write(&path, "not json").unwrap();
+    assert_eq!(file.load("0"), Err(SecretError::Unavailable));
+    assert_eq!(file.add("0", b"y"), Err(SecretError::Unavailable));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "not json");
 }
