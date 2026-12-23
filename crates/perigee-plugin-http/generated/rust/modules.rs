@@ -556,6 +556,8 @@ pub mod http {
     #[derive(Clone, Debug, PartialEq)]
     pub struct ExportCookiesResultItem {
         pub domain: String,
+        pub expires_ms: Option<f64>,
+        pub host_only: Option<bool>,
         pub http_only: bool,
         pub name: String,
         pub path: String,
@@ -567,6 +569,8 @@ pub mod http {
             let Value::Record(mut fields) = value else { return Err(invalid()) };
             let result = Self {
                 domain: ModuleValue::from_module_value(fields.remove("domain").ok_or_else(invalid)?)?,
+                expires_ms: ModuleValue::from_module_value(fields.remove("expires_ms").unwrap_or(Value::Null))?,
+                host_only: ModuleValue::from_module_value(fields.remove("host_only").unwrap_or(Value::Null))?,
                 http_only: ModuleValue::from_module_value(fields.remove("http_only").ok_or_else(invalid)?)?,
                 name: ModuleValue::from_module_value(fields.remove("name").ok_or_else(invalid)?)?,
                 path: ModuleValue::from_module_value(fields.remove("path").ok_or_else(invalid)?)?,
@@ -579,6 +583,8 @@ pub mod http {
         fn into_module_value(self) -> Result<Value, ModuleFault> {
             let mut fields = BTreeMap::new();
             fields.insert("domain".to_owned(), self.domain.into_module_value()?);
+            if let Some(value) = self.expires_ms { fields.insert("expires_ms".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.host_only { fields.insert("host_only".to_owned(), value.into_module_value()?); }
             fields.insert("http_only".to_owned(), self.http_only.into_module_value()?);
             fields.insert("name".to_owned(), self.name.into_module_value()?);
             fields.insert("path".to_owned(), self.path.into_module_value()?);
@@ -591,6 +597,8 @@ pub mod http {
     #[derive(Clone, Debug, PartialEq)]
     pub struct ImportCookiesArgsCookies {
         pub domain: String,
+        pub expires_ms: Option<f64>,
+        pub host_only: Option<bool>,
         pub http_only: bool,
         pub name: String,
         pub path: String,
@@ -602,6 +610,8 @@ pub mod http {
             let Value::Record(mut fields) = value else { return Err(invalid()) };
             let result = Self {
                 domain: ModuleValue::from_module_value(fields.remove("domain").ok_or_else(invalid)?)?,
+                expires_ms: ModuleValue::from_module_value(fields.remove("expires_ms").unwrap_or(Value::Null))?,
+                host_only: ModuleValue::from_module_value(fields.remove("host_only").unwrap_or(Value::Null))?,
                 http_only: ModuleValue::from_module_value(fields.remove("http_only").ok_or_else(invalid)?)?,
                 name: ModuleValue::from_module_value(fields.remove("name").ok_or_else(invalid)?)?,
                 path: ModuleValue::from_module_value(fields.remove("path").ok_or_else(invalid)?)?,
@@ -614,6 +624,8 @@ pub mod http {
         fn into_module_value(self) -> Result<Value, ModuleFault> {
             let mut fields = BTreeMap::new();
             fields.insert("domain".to_owned(), self.domain.into_module_value()?);
+            if let Some(value) = self.expires_ms { fields.insert("expires_ms".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.host_only { fields.insert("host_only".to_owned(), value.into_module_value()?); }
             fields.insert("http_only".to_owned(), self.http_only.into_module_value()?);
             fields.insert("name".to_owned(), self.name.into_module_value()?);
             fields.insert("path".to_owned(), self.path.into_module_value()?);

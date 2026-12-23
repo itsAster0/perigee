@@ -273,7 +273,7 @@ fn session_cookies_redirects_form_and_base64_round_trip() {
                     ("Location".to_owned(), "/dashboard".to_owned()),
                     (
                         "Set-Cookie".to_owned(),
-                        "SID=abc123; Path=/; Secure; HttpOnly".to_owned(),
+                        "SID=abc123; Path=/; Secure; HttpOnly; Max-Age=3600".to_owned(),
                     ),
                 ],
                 body: Vec::new(),
@@ -339,6 +339,8 @@ return function()
         http.clear_cookies({ session = sess })
         local after_clear = #http.export_cookies({ session = sess })
         local imported = http.import_cookies({ session = sess, cookies = exported })
+        local again = http.export_cookies({ session = sess })[1]
+        assert(again.host_only and again.expires_ms and again.expires_ms == exported[1].expires_ms)
         http.close_session({ session = sess })
 
         -- Using closed session handle must fail.
@@ -453,6 +455,96 @@ end
     assert_eq!(out, "POLICY:true:true:true:true:true");
     // Only the oversized response reached the transport; disallowed host & plain HTTP were blocked pre-flight.
     assert_eq!(transport.recorded_requests().len(), 1);
+}
+
+fn cookies_sent(store: &MemoryCookieStore, url: &str) -> String {
+    let url = ParsedUrl::parse(url).unwrap();
+    format_cookie_header(&store.cookies_for_url(&url)).unwrap_or_default()
+}
+
+fn store_cookies(store: &MemoryCookieStore, url: &str, headers: &[&str]) {
+    let headers: Vec<String> = headers.iter().map(|&header| header.to_owned()).collect();
+    store.store_set_cookies(&ParsedUrl::parse(url).unwrap(), &headers);
+}
+
+#[test]
+fn a_cookie_stays_with_the_hosts_it_was_set_for() {
+    let store = MemoryCookieStore::default();
+    store_cookies(
+        &store,
+        "https://example.org/",
+        &[
+            "host=1",
+            "empty=2; Domain=",
+            "wide=3; Domain=.Example.org",
+            "other=4; Domain=example.com",
+            "below=5; Domain=api.example.org",
+            // The last one counts.
+            "twice=6; Domain=example.com; Domain=example.org",
+        ],
+    );
+    assert_eq!(
+        cookies_sent(&store, "https://EXAMPLE.org/"),
+        "empty=2; host=1; twice=6; wide=3"
+    );
+    assert_eq!(
+        cookies_sent(&store, "https://api.example.org/"),
+        "twice=6; wide=3"
+    );
+    assert_eq!(cookies_sent(&store, "https://badexample.org/"), "");
+
+    // An address has no subdomains.
+    let store = MemoryCookieStore::default();
+    store_cookies(&store, "http://10.0.0.1/", &["a=1; Domain=0.0.1", "b=2"]);
+    assert_eq!(cookies_sent(&store, "http://10.0.0.1/"), "b=2");
+    assert_eq!(cookies_sent(&store, "http://20.0.0.1/"), "");
+}
+
+#[test]
+fn an_expired_cookie_is_never_stored() {
+    let store = MemoryCookieStore::default();
+    store_cookies(
+        &store,
+        "https://example.org/",
+        &[
+            "a=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+            "b=2; Expires=soon",
+        ],
+    );
+    assert_eq!(cookies_sent(&store, "https://example.org/"), "b=2");
+}
+
+#[test]
+fn a_cookie_ends_when_its_time_is_over() {
+    let clock = Arc::new(ManualClock::new());
+    let store = MemoryCookieStore::new(3).with_clock(clock.clone());
+    let site = "https://example.org/";
+    store_cookies(
+        &store,
+        site,
+        &[
+            "short=1; Max-Age=1",
+            // `Max-Age` counts more than `Expires`.
+            "both=2; Max-Age=60; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+            "session=3",
+        ],
+    );
+    clock.advance(999);
+    assert_eq!(cookies_sent(&store, site), "both=2; session=3; short=1");
+    clock.advance(1);
+    assert_eq!(cookies_sent(&store, site), "both=2; session=3");
+    assert_eq!(store.export_all().len(), 2);
+
+    // What expired makes room, and an import keeps the end and the host.
+    store_cookies(&store, site, &["late=4"]);
+    let exported = store.export_all();
+    let copy = MemoryCookieStore::default().with_clock(clock.clone());
+    assert_eq!(copy.import_all(exported.clone()), 3);
+    assert_eq!(copy.export_all(), exported);
+    assert_eq!(cookies_sent(&copy, "https://api.example.org/"), "");
+    clock.advance(60_000);
+    assert_eq!(cookies_sent(&copy, site), "late=4; session=3");
+    assert_eq!(copy.import_all(exported), 2);
 }
 
 #[test]

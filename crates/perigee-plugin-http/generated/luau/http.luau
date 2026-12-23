@@ -44,10 +44,10 @@ export type ExportCookiesArgs = {
 	read session: Handle_perigee_http_session,
 }
 
-export type ExportCookiesResult = { { read domain: string, read http_only: boolean, read name: string, read path: string, read secure: boolean, read value: string } }
+export type ExportCookiesResult = { { read domain: string, read expires_ms: number?, read host_only: boolean?, read http_only: boolean, read name: string, read path: string, read secure: boolean, read value: string } }
 
 export type ImportCookiesArgs = {
-	read cookies: { { read domain: string, read http_only: boolean, read name: string, read path: string, read secure: boolean, read value: string } },
+	read cookies: { { read domain: string, read expires_ms: number?, read host_only: boolean?, read http_only: boolean, read name: string, read path: string, read secure: boolean, read value: string } },
 	read session: Handle_perigee_http_session,
 }
 

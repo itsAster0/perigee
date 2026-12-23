@@ -657,6 +657,8 @@ impl HttpModule for HttpInstance {
                 path: c.path,
                 secure: c.secure,
                 http_only: c.http_only,
+                host_only: Some(c.host_only),
+                expires_ms: c.expires_ms.map(|at| at as f64),
             })
             .collect())
     }
@@ -677,6 +679,8 @@ impl HttpModule for HttpInstance {
                 path: c.path,
                 secure: c.secure,
                 http_only: c.http_only,
+                host_only: c.host_only.unwrap_or(false),
+                expires_ms: c.expires_ms.map(|at| at as i64),
             })
             .collect();
         let count = session.cookies.import_all(entries);
@@ -916,14 +920,7 @@ impl HttpModule for HttpInstance {
                 });
             }
 
-            let mime_lower = resolved_mime.to_ascii_lowercase();
-            if accept_reject_mime.iter().any(|r| {
-                let pat = r.trim().to_ascii_lowercase();
-                !pat.is_empty()
-                    && (mime_lower == pat
-                        || mime_lower.starts_with(&format!("{pat};"))
-                        || mime_lower.starts_with(&pat))
-            }) {
+            if matches_mime(&resolved_mime, &accept_reject_mime) {
                 sink.abort();
                 return Ok(http::DownloadResult {
                     final_url: response.final_url,
@@ -939,12 +936,7 @@ impl HttpModule for HttpInstance {
                     status: i64::from(response.status),
                 });
             }
-            if !accept_allow_mime.is_empty()
-                && !accept_allow_mime.iter().any(|a| {
-                    let pat = a.trim().to_ascii_lowercase();
-                    !pat.is_empty() && (mime_lower == pat || mime_lower.starts_with(&pat))
-                })
-            {
+            if !accept_allow_mime.is_empty() && !matches_mime(&resolved_mime, &accept_allow_mime) {
                 sink.abort();
                 return Ok(http::DownloadResult {
                     final_url: response.final_url,
@@ -1058,4 +1050,53 @@ fn matches_status_rule(status: u16, rule: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether a pattern names this type, as `text/html`, or its family, as `image`, `image/` or
+/// `image/*`. Parameters such as `charset` don't count.
+fn matches_mime(mime: &str, patterns: &[String]) -> bool {
+    let base = |text: &str| {
+        let base = text.split(';').next().unwrap_or(text);
+        base.trim().to_ascii_lowercase()
+    };
+    let mime = base(mime);
+    let family = mime.split('/').next().unwrap_or(&mime);
+    patterns.iter().any(|pattern| {
+        let pattern = base(pattern);
+        match pattern.split_once('/') {
+            Some((of, "" | "*")) => of == family || of == "*",
+            Some(_) => pattern == mime,
+            None => !pattern.is_empty() && pattern == family,
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches_mime;
+
+    #[test]
+    fn mime_patterns_match_a_type_or_a_family() {
+        let list = |pattern: &str| [pattern.to_owned()];
+        for (mime, pattern) in [
+            ("application/json", "application/json"),
+            ("Text/HTML; charset=utf-8", " text/html "),
+            ("text/html", "text/html; charset=utf-8"),
+            ("image/png", "image/*"),
+            ("image/png", "image/"),
+            ("image/png", "image"),
+            ("image/png", "*/*"),
+        ] {
+            assert!(matches_mime(mime, &list(pattern)), "{mime} {pattern}");
+        }
+        for (mime, pattern) in [
+            ("application/json-seq", "application/json"),
+            ("text/html-sandboxed", "text/html"),
+            ("imagery/png", "image"),
+            ("image/png", ""),
+            ("image/png", "/"),
+        ] {
+            assert!(!matches_mime(mime, &list(pattern)), "{mime} {pattern}");
+        }
+    }
 }

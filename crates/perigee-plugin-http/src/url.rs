@@ -208,7 +208,7 @@ pub fn parse_content_disposition_filename(header: &str) -> Option<String> {
     let mut ext_name: Option<String> = None;
     let mut plain_name: Option<String> = None;
 
-    for part in header.split(';').skip(1) {
+    for part in split_parameters(header).skip(1) {
         let Some((raw_key, raw_val)) = part.split_once('=') else {
             continue;
         };
@@ -224,12 +224,12 @@ pub fn parse_content_disposition_filename(header: &str) -> Option<String> {
                 ext_name = Some(decoded);
             }
         } else if key.eq_ignore_ascii_case("filename") {
-            let unquoted =
-                if let Some(inner) = val.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-                    unescape_quoted_string(inner)
-                } else {
-                    val.to_owned()
-                };
+            let unquoted = if let Some(inner) = val.strip_prefix('"') {
+                // The closing quote may be missing.
+                unescape_quoted_string(inner.strip_suffix('"').unwrap_or(inner))
+            } else {
+                val.to_owned()
+            };
             if !unquoted.trim().is_empty() {
                 plain_name = Some(unquoted);
             }
@@ -237,6 +237,19 @@ pub fn parse_content_disposition_filename(header: &str) -> Option<String> {
     }
 
     ext_name.or(plain_name)
+}
+
+/// Splits a header value at each `;` that isn't inside a quoted string.
+fn split_parameters(header: &str) -> impl Iterator<Item = &str> {
+    let (mut quoted, mut escaped) = (false, false);
+    header.split(move |c| {
+        let literal = escaped;
+        escaped = quoted && !literal && c == '\\';
+        if c == '"' && !literal {
+            quoted = !quoted;
+        }
+        c == ';' && !quoted
+    })
 }
 
 /// Extracts the last non-empty decoded path segment from a URL as a fallback download filename.
@@ -290,4 +303,37 @@ fn percent_decode_utf8(input: &str) -> Option<String> {
         }
     }
     String::from_utf8(out).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_content_disposition_filename;
+
+    #[test]
+    fn quoted_file_names_may_hold_separators() {
+        let cases = [
+            (r#"attachment; filename="Q1; final.pdf""#, "Q1; final.pdf"),
+            (
+                r#"attachment; filename="a\"; b.pdf"; size=3"#,
+                r#"a"; b.pdf"#,
+            ),
+            (
+                r#"attachment; x="filename=no.pdf; y"; filename=yes.pdf"#,
+                "yes.pdf",
+            ),
+            (r#"attachment; filename="a=b.pdf""#, "a=b.pdf"),
+            (
+                r#"attachment; filename="plain.pdf"; filename*=UTF-8''caf%C3%A9%3B.pdf"#,
+                "café;.pdf",
+            ),
+            (r#"attachment; filename="open; end.pdf"#, "open; end.pdf"),
+        ];
+        for (header, expected) in cases {
+            assert_eq!(
+                parse_content_disposition_filename(header).as_deref(),
+                Some(expected),
+                "{header}"
+            );
+        }
+    }
 }
