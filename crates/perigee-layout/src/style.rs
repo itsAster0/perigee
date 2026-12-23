@@ -1,7 +1,7 @@
 //! From validated props to a Taffy style, in pixels.
 
 use perigee_types::geometry::Edges;
-use perigee_types::schema::{ComponentSpec, Measure, PropSet};
+use perigee_types::schema::{ComponentSpec, Measure, StoredProps};
 use perigee_types::shared::id;
 use perigee_types::value::Length;
 use perigee_types::{PropId, PropValue};
@@ -22,13 +22,15 @@ pub(crate) struct Flow {
 
 pub(crate) struct Props<'a> {
     pub spec: &'a ComponentSpec,
-    pub set: &'a PropSet,
+    pub set: &'a StoredProps,
     pub density: f32,
 }
 
 impl Props<'_> {
     pub fn get(&self, id: PropId) -> Option<&PropValue> {
-        self.spec.value(self.set, id)
+        self.set
+            .get(&id)
+            .or_else(|| self.spec.prop(id)?.default.as_ref())
     }
 
     pub fn choice(&self, id: PropId) -> u16 {
@@ -171,7 +173,7 @@ impl Props<'_> {
             ..Style::default()
         };
 
-        for (&prop_id, value) in self.set {
+        for (&prop_id, value) in self.set.iter() {
             match prop_id {
                 id::WRAP => {
                     if matches!(value, PropValue::Bool(true)) {

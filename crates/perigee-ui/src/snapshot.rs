@@ -1,4 +1,4 @@
-use perigee_types::schema::PropSet;
+use perigee_types::schema::{PropSet, StoredProps};
 use perigee_types::wire::NodeRecord;
 use perigee_types::{
     BindingGen, ComponentId, EventSet, HandleLease, NodeId, PropId, PropValue, PxRect,
@@ -7,11 +7,20 @@ use perigee_types::{
 use crate::tree::{SURFACE, Tree};
 
 impl Tree {
-    /// Visits every committed node in snapshot order (parents before children, siblings in order)
-    /// by reference so callers can encode snapshots without cloning `PropSet`s.
+    /// Visits nodes in snapshot order with owned-map compatibility for existing callers.
     pub fn visit_snapshot(
         &self,
         mut visit: impl FnMut(NodeId, ComponentId, Option<NodeId>, &PropSet, BindingGen, EventSet),
+    ) {
+        self.visit_stored_snapshot(|id, kind, parent, props, binding, events| {
+            visit(id, kind, parent, &props.to_map(), binding, events);
+        });
+    }
+
+    /// Visits committed nodes without copying their properties.
+    pub fn visit_stored_snapshot(
+        &self,
+        mut visit: impl FnMut(NodeId, ComponentId, Option<NodeId>, &StoredProps, BindingGen, EventSet),
     ) {
         let mut next: Vec<NodeId> = Vec::with_capacity(self.len());
         next.extend(self.nodes[&SURFACE].children.iter().rev().copied());
@@ -33,12 +42,12 @@ impl Tree {
     /// siblings in order. Whoever does the layout fills in the rectangles.
     pub fn snapshot(&self) -> Vec<NodeRecord> {
         let mut records = Vec::with_capacity(self.len());
-        self.visit_snapshot(|id, kind, parent, props, binding_gen, events| {
+        self.visit_stored_snapshot(|id, kind, parent, props, binding_gen, events| {
             records.push(NodeRecord {
                 id,
                 kind,
                 parent,
-                props: props.clone(),
+                props: props.to_map(),
                 binding_gen,
                 events,
                 rect: PxRect::default(),

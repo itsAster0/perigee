@@ -593,3 +593,52 @@ fn owner_ancestry_set_validated_and_handle_lease_queries() {
     let stripped = tree.snapshot_with_leases(|_, _, _| None);
     assert!(!stripped[0].props.contains_key(&CONTROLLER));
 }
+
+#[test]
+fn replacing_a_property_keeps_its_map_and_coalesces_writes() {
+    let (mut tree, _, [a, _, _]) = three();
+    let address = |tree: &Tree| {
+        let mut ptr = None;
+        tree.visit_stored_snapshot(|id, _, _, props, _, _| {
+            if id == a {
+                ptr = Some(std::ptr::from_ref(props));
+            }
+        });
+        ptr.unwrap()
+    };
+    let original = address(&tree);
+    let mut txn = tree.begin();
+    txn.set_validated(a, text::TEXT, PropValue::Str("first".into()))
+        .unwrap();
+    txn.set(a, text::TEXT, &"last".into()).unwrap();
+    let changes = txn.commit();
+    assert_eq!(
+        changes.ops,
+        [Op::SetText {
+            id: a,
+            prop: text::TEXT,
+            text: "last".into()
+        }]
+    );
+    assert_eq!(changes.dirty.geometry, [a].into());
+    assert_eq!(address(&tree), original);
+}
+
+#[test]
+fn replacing_a_property_then_editing_or_removing_restores_original_on_abort() {
+    let (mut tree, _, [a, b, c]) = three();
+    let before = tree.snapshot();
+    let mut txn = tree.begin();
+    for id in [a, b, c] {
+        txn.set(id, text::TEXT, &"new".into()).unwrap();
+    }
+    txn.set(a, text::SIZE, &Value::Number(20.0)).unwrap();
+    txn.remove(b).unwrap();
+    txn.abort();
+    assert_eq!(tree.snapshot(), before);
+    let mut txn = tree.begin();
+    txn.set(a, text::TEXT, &"new".into()).unwrap();
+    txn.set(a, text::SIZE, &Value::Number(20.0)).unwrap();
+    let changes = txn.commit();
+    assert!(matches!(&changes.ops[..], [Op::Set { id, props }] if *id == a && props.len() == 2));
+}

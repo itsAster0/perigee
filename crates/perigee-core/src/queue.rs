@@ -18,6 +18,12 @@ use perigee_types::{AttachmentId, NodeId, PropId, PropValue, Rev, Value, ValueEr
 use crate::engine::Refused;
 use crate::lifecycle::MountId;
 
+#[derive(Debug)]
+pub(crate) enum QueuedInput {
+    Owned(Value),
+    Wire(perigee_types::wire::WireInput),
+}
+
 pub(crate) struct Mailbox {
     pub id: MountId,
     /// `None` when there is nothing to render.
@@ -58,7 +64,7 @@ struct Inbox {
     newest: Option<AttachmentId>,
     events: VecDeque<(Event, Reservation)>,
     island_reports: BTreeMap<NodeId, (IslandReport, Reservation)>,
-    input: Option<(Value, Held)>,
+    input: Option<(QueuedInput, Held)>,
     /// Preserved across attachment replacement (`unlink`) so a design switch isn't lost on attach.
     staged_design: Option<Arc<DesignSelection>>,
     // Only this FIFO prefix survives unlink. Its reservations remain charged until dispatch.
@@ -306,8 +312,15 @@ impl Mailbox {
     /// Replaces what the scripts haven't seen yet.
     pub fn update_input(&self, value: Value) -> Result<(), Refused> {
         check_plain_input(&value)?;
-        let mut inbox = self.open()?;
         let size = weight(&value);
+        self.replace_input(QueuedInput::Owned(value), size)
+    }
+    pub fn update_wire(&self, value: perigee_types::wire::WireInput) -> Result<(), Refused> {
+        let size = size_of::<QueuedInput>().saturating_add(value.capacity());
+        self.replace_input(QueuedInput::Wire(value), size)
+    }
+    fn replace_input(&self, value: QueuedInput, size: usize) -> Result<(), Refused> {
+        let mut inbox = self.open()?;
         if let Some((slot, held)) = &mut inbox.input {
             if size > held.bytes {
                 // Keep the old reservation intact while reserving only the additional bytes, so
@@ -371,7 +384,7 @@ impl Mailbox {
         control
     }
 
-    pub fn take_input(&self) -> Option<(Value, Held)> {
+    pub fn take_input(&self) -> Option<(QueuedInput, Held)> {
         self.lock().input.take()
     }
 
@@ -606,11 +619,35 @@ mod tests {
         contender.join().expect("contender finishes");
 
         let (kept, room) = mail_a.take_input().expect("previous input stayed intact");
-        assert_eq!(kept, first);
+        assert!(matches!(kept, QueuedInput::Owned(v) if v==first));
         drop(room);
         assert_eq!(engine_pool.used(), 0);
     }
 
+    #[test]
+    fn wire_updates_share_the_owned_slot_and_charge_capacity() {
+        let pool = Pool::new(512);
+        let mail = Mailbox::new(mount_id(1), true, 1, pool.split(512), pool.clone());
+        mail.update_input(Value::Null).unwrap();
+        let mut bytes = Vec::with_capacity(128);
+        bytes.extend(Value::Bool(true).encode());
+        let charge = bytes.capacity() + size_of::<QueuedInput>();
+        mail.update_wire(perigee_types::wire::WireInput::new(bytes).unwrap())
+            .unwrap();
+        assert_eq!(pool.used(), charge);
+        let mut huge = Vec::with_capacity(1024);
+        huge.extend(Value::Null.encode());
+        assert_eq!(
+            mail.update_wire(perigee_types::wire::WireInput::new(huge).unwrap()),
+            Err(Refused::Full)
+        );
+        let (QueuedInput::Wire(w), held) = mail.take_input().unwrap() else {
+            panic!("lost accepted update")
+        };
+        assert_eq!(w.decode().unwrap(), Value::Bool(true));
+        drop(held);
+        assert_eq!(pool.used(), 0);
+    }
     #[test]
     fn growing_and_shrinking_input_tracks_pool_usage() {
         let base = Value::Str("a".repeat(20));
@@ -632,7 +669,7 @@ mod tests {
         mail.update_input(shrunk.clone()).expect("shrunk");
         assert_eq!(engine_pool.used(), weight(&shrunk));
         let (value, room) = mail.take_input().expect("present");
-        assert_eq!(value, shrunk);
+        assert!(matches!(value, QueuedInput::Owned(v) if v==shrunk));
         drop(room);
         assert_eq!(engine_pool.used(), 0);
     }

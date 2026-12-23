@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use perigee_types::error::FaultCode;
-use perigee_types::schema::{ComponentTable, PropSet, SchemaError};
+use perigee_types::schema::{ComponentTable, SchemaError, StoredProps};
 use perigee_types::wire::Changes;
 use perigee_types::{
     BindingGen, ComponentId, EventSet, HandleLease, NodeId, OwnerId, PropId, PropValue,
@@ -63,7 +63,7 @@ pub(crate) struct Node {
     pub parent: Option<NodeId>,
     /// Shared with the copy that a transaction keeps, until one of them changes.
     pub children: Arc<Vec<NodeId>>,
-    pub props: Arc<PropSet>,
+    pub props: Arc<StoredProps>,
     pub binding_gen: BindingGen,
     pub events: EventSet,
     /// A renderer knows it.

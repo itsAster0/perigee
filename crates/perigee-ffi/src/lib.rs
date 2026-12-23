@@ -282,8 +282,8 @@ impl PerigeeEngine {
             if value.len() > self.handle.surface_bytes().min(MAX_MESSAGE) {
                 return Err(Refused::Full.into());
             }
-            let value = Value::decode(&value).map_err(Refused::Wire)?;
-            Ok(self.handle.update_input(mount.into(), value)?)
+            let value = perigee_types::wire::WireInput::new(value).map_err(Refused::Wire)?;
+            Ok(self.handle.update_wire(mount.into(), value)?)
         })
     }
 

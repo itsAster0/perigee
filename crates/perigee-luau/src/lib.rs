@@ -315,6 +315,15 @@ impl ScriptVm for LuauVm {
         Ok(())
     }
 
+    fn dispatch_wire(
+        &mut self,
+        input: &perigee_types::wire::WireInput,
+        host: &mut dyn Host,
+    ) -> Result<(), VmFault> {
+        self.run(Phase::Effect, "input", host, |_, lua| {
+            convert::write_wire(lua, input)
+        })
+    }
     fn dispatch(&mut self, input: &ScriptInput, host: &mut dyn Host) -> Result<(), VmFault> {
         match input {
             ScriptInput::Event {

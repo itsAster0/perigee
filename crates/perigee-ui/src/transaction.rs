@@ -14,10 +14,17 @@ use crate::tree::{Node, SURFACE, Tree, UiFault};
 /// Changes that become visible together or not at all. Dropping it undoes them.
 pub struct Txn<'a> {
     pub(crate) tree: &'a mut Tree,
-    /// Each node as it was before its first change here. `None` if it didn't exist.
-    pub(crate) before: BTreeMap<NodeId, Option<Node>>,
+    pub(crate) before: BTreeMap<NodeId, Before>,
     pub(crate) undo: Vec<Undo>,
     committed: bool,
+}
+
+/// Keep the original value for the common case of one property changing.
+/// A second kind of change promotes the entry to a complete snapshot.
+pub(crate) enum Before {
+    Created,
+    Replaced(PropId, PropValue),
+    Full(Node),
 }
 
 /// How to take back a change to the owners.
@@ -64,7 +71,7 @@ impl<'a> Txn<'a> {
         self.owner(owner)?.nodes.insert(id);
         self.undo.push(Undo::Created(id, owner));
         self.tree.last_node = id;
-        self.before.insert(id, None);
+        self.before.insert(id, Before::Created);
         let node = Node {
             kind,
             owner,
@@ -88,9 +95,7 @@ impl<'a> Txn<'a> {
 
     pub fn set(&mut self, id: NodeId, prop: PropId, value: &Value) -> Result<(), UiFault> {
         let value = self.spec(id)?.read(prop, value)?;
-        if self.node(id)?.props.get(&prop) != Some(&value) {
-            Arc::make_mut(&mut self.change(id).props).insert(prop, value);
-        }
+        self.store(id, prop, value);
         Ok(())
     }
 
@@ -104,10 +109,33 @@ impl<'a> Txn<'a> {
         value: PropValue,
     ) -> Result<(), UiFault> {
         self.spec(id)?.check(prop, &value)?;
-        if self.node(id)?.props.get(&prop) != Some(&value) {
-            Arc::make_mut(&mut self.change(id).props).insert(prop, value);
-        }
+        self.store(id, prop, value);
         Ok(())
+    }
+
+    fn store(&mut self, id: NodeId, prop: PropId, value: PropValue) {
+        use std::collections::btree_map::Entry;
+
+        let node = self.tree.nodes.get_mut(&id).expect("validated node");
+        if let Some(current) = node.props.get(&prop) {
+            if current == &value {
+                return;
+            }
+            match self.before.entry(id) {
+                Entry::Vacant(entry) => {
+                    let old = Arc::make_mut(&mut node.props).insert(prop, value);
+                    entry.insert(Before::Replaced(prop, old.expect("existing property")));
+                    return;
+                }
+                Entry::Occupied(entry) if matches!(entry.get(), Before::Replaced(key, _) if *key == prop) =>
+                {
+                    Arc::make_mut(&mut node.props).insert(prop, value);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        Arc::make_mut(&mut self.change(id).props).insert(prop, value);
     }
 
     pub fn reset(&mut self, id: NodeId, prop: PropId) -> Result<(), UiFault> {
@@ -185,7 +213,8 @@ impl<'a> Txn<'a> {
     ) -> Result<(), UiFault> {
         let invalid = |message: &str| Err(UiFault::new(FaultCode::InvalidChild, message));
         let spec = self.spec(id)?;
-        spec.check_required(&self.node(id)?.props)?;
+        let props = &self.node(id)?.props;
+        spec.check_required_by(|key| props.contains_key(key))?;
         let old = self.node(id)?.parent;
         let (siblings_len, before_pos) = {
             let siblings = &self.parent(parent)?.children;
@@ -349,7 +378,15 @@ impl<'a> Txn<'a> {
     /// A node that exists, after noting how it was.
     fn change(&mut self, id: NodeId) -> &mut Node {
         let node = self.tree.nodes.get_mut(&id).expect("the caller looked");
-        self.before.entry(id).or_insert_with(|| Some(node.clone()));
+        let before = self
+            .before
+            .entry(id)
+            .or_insert_with(|| Before::Full(node.clone()));
+        if let Before::Replaced(prop, old) = before {
+            let mut original = node.clone();
+            Arc::make_mut(&mut original.props).insert(*prop, old.clone());
+            *before = Before::Full(original);
+        }
         node
     }
 }
@@ -361,8 +398,16 @@ impl Drop for Txn<'_> {
         }
         for (id, node) in std::mem::take(&mut self.before) {
             match node {
-                Some(node) => self.tree.nodes.insert(id, node),
-                None => self.tree.nodes.remove(&id),
+                Before::Full(node) => {
+                    self.tree.nodes.insert(id, node);
+                }
+                Before::Created => {
+                    self.tree.nodes.remove(&id);
+                }
+                Before::Replaced(prop, old) => {
+                    let node = self.tree.nodes.get_mut(&id).expect("unchanged structure");
+                    Arc::make_mut(&mut node.props).insert(prop, old);
+                }
             };
         }
         let owners = &mut self.tree.owners;

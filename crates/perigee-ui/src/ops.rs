@@ -6,7 +6,7 @@ use perigee_types::NodeId;
 use perigee_types::schema::{Effect, PropSet};
 use perigee_types::wire::{Changes, DirtySet, Op};
 
-use crate::transaction::Txn;
+use crate::transaction::{Before, Txn};
 use crate::tree::{Node, SURFACE};
 use crate::{FastMap, FastSet};
 
@@ -17,14 +17,49 @@ impl Txn<'_> {
     /// Nodes that aren't attached to the surface stay out of it until they are. From then on
     /// they stay attached until they are removed.
     pub(crate) fn changes(&mut self) -> Changes {
-        let mut ops = Vec::new();
+        // Replacements produce at most one operation each. Avoid growing the
+        // buffer repeatedly on bulk updates or reserving for whole removed subtrees.
+        let replacements = self
+            .before
+            .values()
+            .filter(|v| matches!(v, Before::Replaced(..)))
+            .count();
+        let mut ops = Vec::with_capacity(replacements);
         let mut geometry = BTreeSet::new();
 
         let mut parents = Vec::new();
         let mut seen = Seen::default();
         for (id, before) in &self.before {
-            let Some(before) = before.as_ref().filter(|before| before.published) else {
-                continue;
+            let before = match before {
+                Before::Replaced(prop, old) => {
+                    let now = &self.tree.nodes[id];
+                    let value = now.props.get(prop).expect("changed property");
+                    if now.published && value != old {
+                        ops.push(match value {
+                            perigee_types::PropValue::Str(text) => Op::SetText {
+                                id: *id,
+                                prop: *prop,
+                                text: text.clone(),
+                            },
+                            _ => Op::Set {
+                                id: *id,
+                                props: [(*prop, value.clone())].into(),
+                            },
+                        });
+                        if self
+                            .tree
+                            .components
+                            .get(now.kind)
+                            .and_then(|spec| spec.prop(*prop))
+                            .is_none_or(|spec| spec.effect == Effect::Geometry)
+                        {
+                            geometry.insert(*id);
+                        }
+                    }
+                    continue;
+                }
+                Before::Full(node) if node.published => node,
+                _ => continue,
             };
             if let Some(now) = self.tree.nodes.get(id) {
                 self.update(*id, before, now, &mut ops, &mut geometry);
@@ -44,7 +79,7 @@ impl Txn<'_> {
         }
         for (id, before) in &self.before {
             let gone = |id: &NodeId| !self.tree.nodes.contains_key(id);
-            if let Some(Node {
+            if let Before::Full(Node {
                 published: true,
                 parent: Some(parent),
                 ..
@@ -78,7 +113,7 @@ impl Txn<'_> {
         };
         let mut single_text: Option<(perigee_types::PropId, &str)> = None;
         let mut props: Option<PropSet> = None;
-        for (prop, value) in &*now.props {
+        for (prop, value) in now.props.iter() {
             if before.props.get(prop) != Some(value) {
                 note(*prop);
                 if props.is_none()
@@ -110,7 +145,7 @@ impl Txn<'_> {
         } else if let Some(props) = props {
             ops.push(Op::Set { id, props });
         }
-        for prop in before.props.keys() {
+        for (prop, _) in before.props.iter() {
             if !now.props.contains_key(prop) {
                 note(*prop);
                 ops.push(Op::Reset { id, prop: *prop });
@@ -153,7 +188,7 @@ impl Txn<'_> {
                     text: text.clone(),
                 });
             } else if !node.props.is_empty() {
-                let props = (*node.props).clone();
+                let props = node.props.to_map();
                 ops.push(Op::Set { id, props });
             }
             if node.binding_gen.0 > 0 {
@@ -235,7 +270,7 @@ impl Txn<'_> {
 
     /// Takes a node out of its former parent, if the renderer has it.
     fn leave(&self, id: NodeId, to: NodeId, seen: &mut Seen) -> bool {
-        let Some(Some(before)) = self.before.get(&id) else {
+        let Some(Before::Full(before)) = self.before.get(&id) else {
             return false;
         };
         let Some(old) = before.parent.filter(|old| before.published && *old != to) else {

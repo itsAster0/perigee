@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use perigee_types::schema::PropSet;
+use perigee_types::schema::StoredProps;
 use perigee_types::text::{
     MeasureError, MetricsKey, TextContent, TextMetrics, TextPort, TextRequest, TextWidth,
 };
@@ -41,7 +41,7 @@ pub(crate) struct Island {
     pub measure_rev: MeasureRev,
     pub key: Arc<MetricsKey>,
     pub estimate: Option<(f32, f32)>,
-    pub props: PropSet,
+    pub props: StoredProps,
     pub style: Box<Style>,
     pub parent: NodeId,
     /// With its sequence number.

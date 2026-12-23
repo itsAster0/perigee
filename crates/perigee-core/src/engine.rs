@@ -1348,6 +1348,16 @@ impl EngineHandle {
         Ok(())
     }
 
+    /// Replaces pending data with a validated wire buffer.
+    pub fn update_wire(
+        &self,
+        mount: MountId,
+        value: perigee_types::wire::WireInput,
+    ) -> Result<(), Refused> {
+        self.mailbox(mount)?.update_wire(value)?;
+        self.shared.wakeup.notify();
+        Ok(())
+    }
     /// Always gets through. `Disposed` follows once everything is released.
     pub fn dispose(&self, mount: MountId) -> Result<(), Refused> {
         self.mailbox(mount)?.dispose();

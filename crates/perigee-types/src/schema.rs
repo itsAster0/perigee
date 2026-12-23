@@ -17,6 +17,58 @@ pub type Name = Cow<'static, str>;
 
 pub type PropSet = BTreeMap<PropId, PropValue>;
 
+/// Persistent properties on a node. Keep IDs sorted for deterministic snapshots.
+/// Most nodes have only a few entries, so start with a single slot.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StoredProps(Vec<(PropId, PropValue)>);
+
+impl StoredProps {
+    fn position(&self, id: &PropId) -> Result<usize, usize> {
+        self.0.binary_search_by_key(id, |(key, _)| *key)
+    }
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&PropId, &PropValue)> {
+        self.0.iter().map(|(k, v)| (k, v))
+    }
+    pub fn get(&self, id: &PropId) -> Option<&PropValue> {
+        self.position(id).ok().map(|i| &self.0[i].1)
+    }
+    pub fn get_mut(&mut self, id: &PropId) -> Option<&mut PropValue> {
+        self.position(id).ok().map(|i| &mut self.0[i].1)
+    }
+    pub fn contains_key(&self, id: &PropId) -> bool {
+        self.position(id).is_ok()
+    }
+    pub fn insert(&mut self, id: PropId, value: PropValue) -> Option<PropValue> {
+        match self.position(&id) {
+            Ok(i) => Some(std::mem::replace(&mut self.0[i].1, value)),
+            Err(i) => {
+                if self.len() < 2 {
+                    self.0.reserve_exact(1);
+                }
+                self.0.insert(i, (id, value));
+                None
+            }
+        }
+    }
+    pub fn remove(&mut self, id: &PropId) -> Option<PropValue> {
+        let i = self.position(id).ok()?;
+        let old = self.0.remove(i).1;
+        if self.len() <= self.0.capacity() / 4 {
+            self.0.shrink_to_fit();
+        }
+        Some(old)
+    }
+    pub fn to_map(&self) -> PropSet {
+        self.0.iter().cloned().collect()
+    }
+}
+
 /// Bytes in one string, whether a prop or a span.
 pub const MAX_TEXT: usize = 64 * 1024;
 pub const MAX_SPANS: usize = 256;
@@ -417,7 +469,15 @@ impl ComponentSpec {
 
     /// Checks that every required prop is present (when individual props were already validated).
     pub fn check_required(&self, props: &PropSet) -> Result<(), SchemaError> {
-        match (self.props.iter()).find(|prop| prop.required && !props.contains_key(&prop.id)) {
+        self.check_required_by(|id| props.contains_key(id))
+    }
+
+    pub fn check_required_by(&self, present: impl Fn(&PropId) -> bool) -> Result<(), SchemaError> {
+        match self
+            .props
+            .iter()
+            .find(|prop| prop.required && !present(&prop.id))
+        {
             Some(missing) => Err(self.error(&missing.name, Reason::Missing)),
             None => Ok(()),
         }
@@ -1032,5 +1092,34 @@ impl ProviderSpec {
         declared
             .map(|(_, to)| to)
             .filter(|to| self.variants.contains(to))
+    }
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+
+    #[test]
+    fn compact_props_follow_map_order_and_release_empty_storage() {
+        let mut stored = StoredProps::default();
+        let mut map = PropSet::new();
+        for i in (0..48).rev().chain(0..48) {
+            let value = PropValue::Int(i as i32);
+            assert_eq!(
+                stored.insert(PropId(i), value.clone()),
+                map.insert(PropId(i), value)
+            );
+            assert!(stored.iter().eq(map.iter()));
+            if map.len() == 1 {
+                assert_eq!(stored.0.capacity(), 1);
+            }
+        }
+        let original = stored.clone();
+        for i in (0..48).step_by(2).chain((1..48).step_by(2)) {
+            assert_eq!(stored.remove(&PropId(i)), map.remove(&PropId(i)));
+            assert!(stored.iter().eq(map.iter()));
+        }
+        assert_eq!(stored.0.capacity(), 0);
+        assert_eq!(original.len(), 48);
     }
 }

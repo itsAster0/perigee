@@ -848,3 +848,31 @@ fn content_below_a_folding_header_is_as_high_as_the_component() {
     assert_eq!(stage.rect(body), (0, 120, 400, 700));
     assert_eq!(stage.rect(bottom), (0, 700, 400, 100));
 }
+
+#[test]
+fn edge_to_edge_tracks_resets_and_ancestor_removal() {
+    let mut env = nav_env(360, 640, 1.0);
+    env.insets_px.top = 24;
+    let mut stage = Stage::new(env);
+    let (root, wrapper, scr) = stage.build(|txn| {
+        let root = node(txn, SURFACE, view::NAME, &[]);
+        let wrapper = node(txn, root, view::NAME, &[]);
+        let scr = node(
+            txn,
+            wrapper,
+            screen::NAME,
+            &[(screen::EDGE_TO_EDGE, Value::Bool(true))],
+        );
+        (root, wrapper, scr)
+    });
+    assert_eq!(stage.rect(root).1, 0);
+    stage.build(|txn| txn.reset(scr, screen::EDGE_TO_EDGE).unwrap());
+    assert_eq!(stage.rect(root).1, 24);
+    stage.build(|txn| {
+        txn.set(scr, screen::EDGE_TO_EDGE, &Value::Bool(true))
+            .unwrap()
+    });
+    assert_eq!(stage.rect(root).1, 0);
+    stage.build(|txn| txn.remove(wrapper).unwrap());
+    assert_eq!(stage.rect(root).1, 24);
+}

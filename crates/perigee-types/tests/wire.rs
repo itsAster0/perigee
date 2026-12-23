@@ -823,3 +823,30 @@ fn text_batches_roundtrip_and_refuse_malformed() {
         Err(WireError::Truncated)
     );
 }
+
+#[test]
+fn stored_snapshot_matches_map_encoding() {
+    let message = snapshot();
+    let ToRenderer::Snapshot(s) = &message else {
+        unreachable!()
+    };
+    let mut encoder = SnapshotEncoder::begin(s.target, s.rev, s.env_rev, s.nodes.len());
+    for n in &s.nodes {
+        let mut stored = perigee_types::schema::StoredProps::default();
+        for (id, value) in n.props.iter().rev() {
+            stored.insert(*id, value.clone());
+        }
+        encoder.push_node(
+            n.id,
+            n.kind,
+            n.parent,
+            &stored,
+            n.binding_gen,
+            n.events,
+            n.rect,
+            n.content,
+            n.measure_rev,
+        );
+    }
+    assert_eq!(encoder.finish(), message.encode());
+}

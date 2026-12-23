@@ -36,7 +36,7 @@ use crate::lifecycle::{Exhausted, MountEvent, Repairs, notify};
 use crate::measure::{CallSpan, Settings, script_span};
 use crate::modules::{ModuleHost, OwnerTree};
 use crate::observer::Observers;
-use crate::queue::{Mailbox, Pending};
+use crate::queue::{Mailbox, Pending, QueuedInput};
 use crate::streams::{ReadyStreamEvent, StreamHub, StreamTable};
 use crate::trace::{self, Stage};
 use crate::workers::{SubmitRequest, TaskCompletion, TaskKey, TaskTable, WorkerPool, next_call};
@@ -118,6 +118,16 @@ struct RetainedInput {
 const _: () = assert!(std::mem::size_of::<RetainedInput>() == 0);
 
 impl RetainedInput {
+    fn record_queued(&mut self, debug: bool, input: &QueuedInput) {
+        match input {
+            QueuedInput::Owned(v) => self.record(debug, v),
+            #[cfg(feature = "dev-tools")]
+            QueuedInput::Wire(w) if debug => {
+                self.value = Some(w.decode().expect("validated input"))
+            }
+            _ => {}
+        }
+    }
     fn record(&mut self, debug: bool, value: &Value) {
         #[cfg(feature = "dev-tools")]
         if debug {
@@ -324,12 +334,15 @@ impl Surface {
         // The first screen already has them.
         let input = surface.mail.take_input();
         if let Some((value, _)) = &input {
-            surface.last_input.record(ports.debug, value);
+            surface.last_input.record_queued(ports.debug, value);
         }
         surface.enter(ports, |vm, host| {
             vm.dispatch(&env, host)?;
             if let Some((value, _room)) = input {
-                vm.dispatch(&ScriptInput::Data(value), host)?;
+                match value {
+                    QueuedInput::Owned(v) => vm.dispatch(&ScriptInput::Data(v), host)?,
+                    QueuedInput::Wire(w) => vm.dispatch_wire(&w, host)?,
+                }
             }
             vm.mount(&program, host)
         })?;
@@ -597,7 +610,11 @@ impl Surface {
             self.island_oscillating = false;
         }
         if self.layout.is_some() {
-            self.changes.ops.extend(changes.ops);
+            if self.changes.ops.is_empty() {
+                self.changes.ops = changes.ops;
+            } else {
+                self.changes.ops.extend(changes.ops);
+            }
             (self.changes.dirty.geometry).extend(changes.dirty.geometry);
         }
     }
@@ -1141,9 +1158,11 @@ impl Surface {
             self.enter(ports, |vm, host| vm.dispatch(&ScriptInput::Again, host))?;
         }
         if let Some((value, _room)) = self.mail.take_input() {
-            self.last_input.record(ports.debug, &value);
-            let input = ScriptInput::Data(value);
-            self.enter(ports, |vm, host| vm.dispatch(&input, host))?;
+            self.last_input.record_queued(ports.debug, &value);
+            self.enter(ports, |vm, host| match value {
+                QueuedInput::Owned(v) => vm.dispatch(&ScriptInput::Data(v), host),
+                QueuedInput::Wire(w) => vm.dispatch_wire(&w, host),
+            })?;
         }
         for _ in 0..EVENTS_PER_TURN {
             if self.mail.is_disposed() {
@@ -1345,7 +1364,11 @@ impl Surface {
                 if self.snapshot_due {
                     self.pending.clear();
                 } else {
-                    self.pending.extend(changes.ops);
+                    if self.pending.is_empty() {
+                        self.pending = changes.ops;
+                    } else {
+                        self.pending.extend(changes.ops);
+                    }
                     self.pending.extend(places);
                 }
             }
@@ -1422,7 +1445,7 @@ impl Surface {
                     SnapshotEncoder::begin(target, rev, self.env_rev, self.tree.len());
                 let layout = self.layout.as_ref();
                 self.tree
-                    .visit_snapshot(|id, kind, parent, props, binding_gen, events| {
+                    .visit_stored_snapshot(|id, kind, parent, props, binding_gen, events| {
                         let (rect, content, measure_rev) = layout
                             .map(|l| l.placed(id))
                             .unwrap_or((PxRect::default(), None, None));

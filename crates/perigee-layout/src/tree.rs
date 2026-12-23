@@ -6,7 +6,7 @@ use std::sync::Arc;
 use perigee_types::env::Metrics;
 use perigee_types::geometry::Edges;
 use perigee_types::schema::{
-    ComponentTable, ContainerFrame, Effect, Kind, Measure, PropSet, RoleSource, TextRecipe,
+    ComponentTable, ContainerFrame, Effect, Kind, Measure, RoleSource, StoredProps, TextRecipe,
     TextRole,
 };
 use perigee_types::text::{
@@ -33,6 +33,15 @@ type Result<T> = std::result::Result<T, LayoutFault>;
 
 const PASSES: usize = 2;
 
+// Leave a little room for incremental inserts, counting the synthetic surface too.
+fn initial_capacity(ops: &[Op]) -> Option<usize> {
+    let nodes = ops
+        .iter()
+        .filter(|op| matches!(op, Op::Create { .. }))
+        .count();
+    (nodes >= 32).then(|| nodes + nodes.div_ceil(16) + 1)
+}
+
 enum Settled {
     Yes,
     No,
@@ -44,7 +53,7 @@ struct Node {
     taffy: taffy::NodeId,
     kind: ComponentId,
     /// Only what can move or resize something.
-    props: PropSet,
+    props: StoredProps,
     parent: NodeId,
     children: Vec<NodeId>,
     placed: Option<Placed>,
@@ -75,6 +84,10 @@ pub struct Layout {
     nodes: FastMap<NodeId, Node>,
     /// Live island nodes (allows O(1) early-out in `propagate_to_islands` when empty).
     islands: BTreeSet<NodeId>,
+    /// Window overlays occupy a child slot in the UI tree but not in their Taffy parent.
+    window_modals: BTreeSet<NodeId>,
+    /// Only framed containers with an edge-to-edge property can affect the viewport.
+    edge_candidates: BTreeSet<NodeId>,
     /// Their styles have to be built again.
     pending: BTreeSet<NodeId>,
     /// Islands whose external constraints (ancestor geometry or surface area) changed.
@@ -104,7 +117,7 @@ pub struct Layout {
 
 impl Layout {
     pub fn new(components: Arc<ComponentTable>, limits: CacheLimits) -> Self {
-        let mut taffy = Taffy::new();
+        let mut taffy = Taffy::with_capacity(1);
         taffy.disable_rounding();
         let surface = (taffy.new_leaf(Style::default())).expect("Taffy never refuses a new node");
         Self {
@@ -114,6 +127,8 @@ impl Layout {
             roots: Vec::new(),
             nodes: FastMap::default(),
             islands: BTreeSet::new(),
+            window_modals: BTreeSet::new(),
+            edge_candidates: BTreeSet::new(),
             pending: BTreeSet::new(),
             invalidated_islands: BTreeSet::new(),
             waiting: BTreeSet::new(),
@@ -171,12 +186,6 @@ impl Layout {
         })
     }
 
-    fn is_window_modal_node(&self, id: NodeId) -> bool {
-        self.nodes
-            .get(&id)
-            .is_some_and(|node| self.is_window_modal(node.kind))
-    }
-
     /// Computes the horizontal content width in physical pixels for `@perigee/dialog`, matching
     /// `PerigeeDialogView` on Android and iOS (`cardW = min(clamp(w - 48dp, 240dp, 560dp), w - 32dp)`,
     /// `contentW = clamp(cardW - 48dp, 0, 512dp)`).
@@ -204,6 +213,16 @@ impl Layout {
     }
 
     fn update(&mut self, changes: &Changes, env: &Env, text: &dyn TextPort) -> Result<Vec<Op>> {
+        // Only replace the pristine tree. Subsequent turns keep node IDs, styles and caches.
+        if self.now.is_none()
+            && self.nodes.is_empty()
+            && let Some(capacity) = initial_capacity(&changes.ops)
+        {
+            let mut taffy = Taffy::with_capacity(capacity);
+            taffy.disable_rounding();
+            self.surface = taffy.new_leaf(Style::default()).expect("new surface");
+            self.taffy = taffy;
+        }
         for op in &changes.ops {
             self.change(op)?;
         }
@@ -248,14 +267,18 @@ impl Layout {
     fn change(&mut self, op: &Op) -> Result<()> {
         match op {
             Op::Create { id, kind } => {
-                if self.components.get(*kind).is_none() || self.nodes.contains_key(id) {
+                let spec = self
+                    .components
+                    .get(*kind)
+                    .ok_or(LayoutFault::UnknownNode(*id))?;
+                if self.nodes.contains_key(id) {
                     return Err(LayoutFault::UnknownNode(*id));
                 }
                 let taffy = self.taffy.new_leaf(Style::default());
                 let node = Node {
                     taffy: taffy.expect("Taffy never refuses a new node"),
                     kind: *kind,
-                    props: PropSet::new(),
+                    props: StoredProps::default(),
                     parent: NodeId::SURFACE,
                     children: Vec::new(),
                     placed: None,
@@ -263,6 +286,13 @@ impl Layout {
                 };
                 if self.is_island(*kind) {
                     self.islands.insert(*id);
+                }
+                if self.is_window_modal(*kind) {
+                    self.window_modals.insert(*id);
+                }
+                if matches!(&spec.measure, Measure::FramedContainer(frame) if frame.edge_to_edge.is_some())
+                {
+                    self.edge_candidates.insert(*id);
                 }
                 self.nodes.insert(*id, node);
                 self.pending.insert(*id);
@@ -278,7 +308,9 @@ impl Layout {
                     prop.is_none_or(|prop| prop.effect == Effect::Geometry)
                 };
                 let moving = props.iter().filter(|(prop, _)| moves(prop));
-                (node.props).extend(moving.map(|(prop, value)| (*prop, value.clone())));
+                for (prop, value) in moving {
+                    node.props.insert(*prop, value.clone());
+                }
             }
             Op::SetText { id, prop, text } => {
                 let node = self
@@ -290,7 +322,17 @@ impl Layout {
                     .and_then(|spec| spec.prop(*prop))
                     .is_none_or(|p| p.effect == Effect::Geometry);
                 if moves {
-                    node.props.insert(*prop, PropValue::Str(text.clone()));
+                    // Reuse the buffer for edits of similar size, but release large old bodies.
+                    match node.props.get_mut(prop) {
+                        Some(PropValue::Str(previous))
+                            if previous.capacity() <= text.len().saturating_mul(2) =>
+                        {
+                            previous.clone_from(text);
+                        }
+                        _ => {
+                            node.props.insert(*prop, PropValue::Str(text.clone()));
+                        }
+                    }
                 }
             }
             Op::Reset { id, prop } => {
@@ -344,10 +386,14 @@ impl Layout {
                 if index > children.len() {
                     return Err(LayoutFault::UnknownNode(id));
                 }
-                children[..index]
-                    .iter()
-                    .filter(|&&c| !self.is_window_modal_node(c))
-                    .count()
+                if self.window_modals.is_empty() {
+                    index
+                } else {
+                    children[..index]
+                        .iter()
+                        .filter(|c| !self.window_modals.contains(c))
+                        .count()
+                }
             };
             let (above, children) = self.parent(parent)?;
             children.insert(index, id);
@@ -379,6 +425,8 @@ impl Layout {
         while let Some(cur) = doomed.pop() {
             self.pending.remove(&cur);
             self.islands.remove(&cur);
+            self.window_modals.remove(&cur);
+            self.edge_candidates.remove(&cur);
             self.invalidated_islands.remove(&cur);
             self.waiting.remove(&cur);
             self.capped.remove(&cur);
@@ -395,7 +443,8 @@ impl Layout {
     }
 
     fn has_edge_to_edge(&self) -> bool {
-        self.nodes.values().any(|node| {
+        self.edge_candidates.iter().any(|id| {
+            let node = &self.nodes[id];
             let Some(spec) = self.components.get(node.kind) else {
                 return false;
             };
@@ -986,10 +1035,11 @@ impl Layout {
         if self.deferred_text_checks.is_empty() {
             return Ok(());
         }
-        let checks = std::mem::take(&mut self.deferred_text_checks);
-        let mut nodes = Vec::new();
-        let mut requests = Vec::new();
-        let mut seen = HashSet::new();
+        let mut checks = std::mem::take(&mut self.deferred_text_checks);
+        let capacity = checks.len().min(MAX_TEXT_BATCH);
+        let mut nodes = Vec::with_capacity(capacity);
+        let mut requests = Vec::with_capacity(capacity);
+        let mut seen = HashSet::with_capacity(capacity);
         for &(id, width_px, _) in &checks {
             let Some(node) = self.nodes.get(&id) else {
                 continue;
@@ -1059,7 +1109,7 @@ impl Layout {
         }
         let surface_dirty = self.failed || self.taffy.dirty(self.surface).unwrap_or(true);
         let mut any_dirty = false;
-        for (id, width_px, old_measured) in checks {
+        for (id, width_px, old_measured) in checks.drain(..) {
             let Some(taffy) = self.nodes.get(&id).map(|n| n.taffy) else {
                 continue;
             };
@@ -1093,6 +1143,10 @@ impl Layout {
                 any_dirty = true;
             }
         }
+        // Reuse only a bounded scratch buffer; drop exceptional high-water allocations.
+        if checks.capacity() <= 256 {
+            self.deferred_text_checks = checks;
+        }
         if !surface_dirty && !any_dirty {
             self.stats.passes += 1;
         }
@@ -1107,8 +1161,7 @@ impl Layout {
         let mut nodes = Vec::new();
         let mut requests = Vec::new();
         let mut seen = HashSet::new();
-        let dirty: Vec<NodeId> = self.dirty_texts.iter().copied().collect();
-        for id in dirty {
+        for &id in &self.dirty_texts {
             let Some(node) = self.nodes.get(&id) else {
                 continue;
             };
@@ -1631,6 +1684,7 @@ impl Layout {
     /// Sheds cached text measurements in response to host memory pressure.
     pub fn trim_memory(&mut self, pressure: MemoryPressure) {
         self.cache.trim(pressure);
+        self.deferred_text_checks.shrink_to_fit();
     }
 
     pub fn len(&self) -> usize {
@@ -1856,5 +1910,21 @@ impl Controls<'_> {
             Text::new(Arc::new(content), min),
             frame.map(|frame| frame.inset).unwrap_or_default(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+    #[test]
+    fn initial_capacity_counts_creates_not_updates() {
+        let mut ops = vec![Op::Remove { id: NodeId(1) }; 300];
+        assert_eq!(initial_capacity(&ops), None);
+        ops.extend((1..=600).map(|n| Op::Create {
+            id: NodeId(n),
+            kind: ComponentId(1),
+        }));
+        let capacity = initial_capacity(&ops).unwrap();
+        assert!((601..=680).contains(&capacity));
     }
 }

@@ -371,16 +371,114 @@ fn read_color_fast(table: &mlua::Table) -> Option<Color> {
     }))
 }
 
+// With a heap limit, mlua's Table::raw_set creates two temporary C closures
+// per write. Function::call reuses the builtin and mlua's protected error handler.
+pub(crate) struct RawSet(pub mlua::Function);
+use perigee_types::wire::{Scalar, ValueVisitor, WireError, WireInput};
+
+struct Direct<'a, 'lua> {
+    lua: &'lua Lua,
+    raw: Option<mlua::Function>,
+    keys: Option<std::collections::HashMap<&'a str, mlua::String>>,
+}
+struct ConversionError(mlua::Error);
+impl From<WireError> for ConversionError {
+    fn from(e: WireError) -> Self {
+        Self(mlua::Error::runtime(e.to_string()))
+    }
+}
+impl From<mlua::Error> for ConversionError {
+    fn from(e: mlua::Error) -> Self {
+        Self(e)
+    }
+}
+impl<'a> ValueVisitor<'a> for Direct<'a, '_> {
+    type Error = ConversionError;
+    type Item = LuaValue;
+    fn scalar(&mut self, s: Scalar<'a>) -> Result<LuaValue, ConversionError> {
+        Ok(match s {
+            Scalar::Null => LuaValue::Nil,
+            Scalar::Number(n) => LuaValue::Number(n),
+            Scalar::Bool(b) => LuaValue::Boolean(b),
+            Scalar::Str(s) => LuaValue::String(self.lua.create_string(s)?),
+            Scalar::Bytes(b) => LuaValue::Buffer(self.lua.create_buffer(b)?),
+        })
+    }
+    fn start(&mut self, record: bool, count: usize) -> Result<LuaValue, ConversionError> {
+        if !record && count >= 4 && self.keys.is_none() {
+            self.keys = Some(std::collections::HashMap::with_capacity(8));
+        }
+        let (array, hash) = if record { (0, count) } else { (count, 0) };
+        Ok(LuaValue::Table(
+            self.lua.create_table_with_capacity(array, hash)?,
+        ))
+    }
+    fn put(
+        &mut self,
+        target: &mut LuaValue,
+        key: Option<&'a str>,
+        index: usize,
+        item: LuaValue,
+    ) -> Result<(), ConversionError> {
+        let table = target.as_table().expect("container");
+        let raw = self.raw.as_ref();
+        match (key, &mut self.keys) {
+            (None, _) => set_field(raw, table, index + 1, item)?,
+            (Some(name), None) => set_field(raw, table, name, item)?,
+            (Some(name), Some(cache)) => {
+                let key = if let Some(k) = cache.get(name) {
+                    k.clone()
+                } else {
+                    let k = self.lua.create_string(name)?;
+                    if cache.len() < 256 {
+                        cache.insert(name, k.clone());
+                    }
+                    k
+                };
+                set_field(raw, table, key, item)?;
+            }
+        }
+        Ok(())
+    }
+    fn finish(&mut self, target: &LuaValue) {
+        target.as_table().expect("container").set_readonly(true);
+    }
+}
+pub(crate) fn write_wire(lua: &Lua, input: &WireInput) -> mlua::Result<LuaValue> {
+    let raw = lua.app_data_ref::<RawSet>().map(|f| f.0.clone());
+    input
+        .visit(&mut Direct {
+            lua,
+            raw,
+            keys: None,
+        })
+        .map_err(|e| e.0)
+}
+
+fn set_field(
+    set: Option<&mlua::Function>,
+    table: &mlua::Table,
+    key: impl mlua::IntoLua,
+    value: LuaValue,
+) -> mlua::Result<()> {
+    match set {
+        Some(set) => set.call((table, key, value)),
+        None => table.raw_set(key, value),
+    }
+}
+
 /// Frozen, because several readers share it.
 pub fn write(lua: &Lua, value: &Value) -> mlua::Result<LuaValue> {
     let mut keys = None;
-    write_with_keys(lua, value, &mut keys)
+    let raw_set = lua.app_data_ref::<RawSet>().map(|f| f.0.clone());
+    write_with_keys(lua, value, &mut keys, raw_set.as_ref())
 }
 
 fn write_with_keys<'a>(
     lua: &Lua,
     value: &'a Value,
     keys: &mut Option<std::collections::HashMap<&'a str, mlua::String>>,
+    raw_set: Option<&mlua::Function>,
 ) -> mlua::Result<LuaValue> {
     Ok(match value {
         Value::Null => LuaValue::Nil,
@@ -395,7 +493,12 @@ fn write_with_keys<'a>(
             }
             let table = lua.create_table_with_capacity(items.len(), 0)?;
             for (at, item) in items.iter().enumerate() {
-                table.raw_set(at + 1, write_with_keys(lua, item, keys)?)?;
+                set_field(
+                    raw_set,
+                    &table,
+                    at + 1,
+                    write_with_keys(lua, item, keys, raw_set)?,
+                )?;
             }
             table.set_readonly(true);
             LuaValue::Table(table)
@@ -414,11 +517,21 @@ fn write_with_keys<'a>(
                             created
                         }
                     };
-                    table.raw_set(key, write_with_keys(lua, value, keys)?)?;
+                    set_field(
+                        raw_set,
+                        &table,
+                        key,
+                        write_with_keys(lua, value, keys, raw_set)?,
+                    )?;
                 }
             } else {
                 for (name, value) in fields {
-                    table.raw_set(name.as_str(), write_with_keys(lua, value, keys)?)?;
+                    set_field(
+                        raw_set,
+                        &table,
+                        name.as_str(),
+                        write_with_keys(lua, value, keys, raw_set)?,
+                    )?;
                 }
             }
             table.set_readonly(true);
@@ -517,6 +630,48 @@ mod tests {
     use perigee_types::geometry::Edges;
 
     use super::*;
+
+    #[test]
+    fn bulk_conversion_limits_temporary_heap_and_freezes_nested_records() {
+        let sandbox = crate::sandbox::Sandbox::new(
+            8 << 20,
+            1000,
+            1000,
+            std::sync::Arc::new(perigee_test::ManualClock::ticking(1)),
+        )
+        .unwrap();
+        let rows = Value::List(
+            (0..200)
+                .map(|i| {
+                    Value::record([
+                        ("id", Value::Number(i as f64)),
+                        ("label", Value::Str("row".into())),
+                        ("missing", Value::Null),
+                    ])
+                })
+                .collect(),
+        );
+        sandbox
+            .enter(|lua| {
+                lua.gc_collect()?;
+                lua.gc_stop();
+                let before = lua.used_memory();
+                let result = write(lua, &rows)?;
+                let allocated = lua.used_memory() - before;
+                lua.gc_restart();
+
+                let list = result.as_table().unwrap();
+                assert!(list.is_readonly());
+                let last: mlua::Table = list.raw_get(200)?;
+                assert!(last.is_readonly());
+                assert_eq!(last.raw_get::<i32>("id")?, 199);
+                assert!(last.raw_get::<LuaValue>("missing")?.is_nil());
+                assert_eq!(last.raw_get::<String>("label")?, "row");
+                assert!(allocated < 112 * 1024, "allocated {allocated}");
+                Ok(())
+            })
+            .unwrap();
+    }
 
     #[test]
     fn numeric_fields_are_read_in_index_order() {
@@ -740,5 +895,32 @@ mod tests {
 
         let tight = ValueLimits::new(4, 4, 4);
         assert_eq!(read_with(&lua_val, tight), Err("it is too large"));
+    }
+}
+
+#[cfg(test)]
+mod direct_tests {
+    use super::*;
+    use perigee_types::wire::WireInput;
+    #[test]
+    fn direct_roundtrip() {
+        let lua = Lua::new();
+        let row = Value::record([
+            ("a", Value::Str("é".into())),
+            ("b", Value::Bytes(vec![0, 255])),
+            ("c", Value::Number(2.5)),
+            ("d", Value::Bool(true)),
+        ]);
+        let value = Value::List(vec![row; 5]);
+        let bytes = value.encode();
+        for n in 0..bytes.len() {
+            assert!(WireInput::new(bytes[..n].to_vec()).is_err());
+        }
+        let input = WireInput::new(bytes).unwrap();
+        let out = write_wire(&lua, &input).unwrap();
+        let table = out.as_table().unwrap();
+        assert!(table.is_readonly());
+        assert!(table.get::<mlua::Table>(1).unwrap().is_readonly());
+        assert_eq!(read_plain(&out).unwrap(), value);
     }
 }

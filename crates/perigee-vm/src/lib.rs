@@ -51,6 +51,22 @@ pub trait ScriptVm {
     /// Runs the program's entry and builds its screen.
     fn mount(&mut self, program: &Program, host: &mut dyn Host) -> Result<(), VmFault>;
 
+    /// Backends may consume validated updates without constructing an owned value.
+    fn dispatch_wire(
+        &mut self,
+        input: &perigee_types::wire::WireInput,
+        host: &mut dyn Host,
+    ) -> Result<(), VmFault> {
+        let value = input.decode().map_err(|_| {
+            VmFault::new(
+                FaultCode::Internal,
+                Phase::Effect,
+                "invalid validated input",
+            )
+        })?;
+        self.dispatch(&ScriptInput::Data(value), host)
+    }
+
     /// Handles one input completely, including everything that follows from it.
     fn dispatch(&mut self, input: &ScriptInput, host: &mut dyn Host) -> Result<(), VmFault>;
 

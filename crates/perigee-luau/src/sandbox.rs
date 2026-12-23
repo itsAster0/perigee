@@ -372,6 +372,8 @@ impl Sandbox {
         let seen = watch.clone();
         lua.set_interrupt(move |lua| seen.interrupt(lua));
         lua.set_memory_limit(heap_bytes)?;
+        // Capture the trusted builtin before any pack runs.
+        lua.set_app_data(crate::convert::RawSet(globals.raw_get("rawset")?));
         lua.set_app_data(SourceCache {
             entries: lua.create_table()?,
             remaining: SOURCE_CACHE_MAX_BYTES.min(heap_bytes / 8),

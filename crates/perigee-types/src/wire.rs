@@ -683,67 +683,207 @@ impl Value {
     }
 }
 
-fn read_value_string(input: &mut Reader<'_>, budget: &mut ValueBudget) -> Result<String> {
+fn read_value_string<'a>(input: &mut Reader<'a>, budget: &mut ValueBudget) -> Result<&'a str> {
     let limit = MAX_TEXT.min(budget.remaining_bytes());
     let length = input.count(1, limit)?;
     budget
         .charge_bytes(length)
         .map_err(|_| WireError::TooLarge)?;
     let text = std::str::from_utf8(input.take(length)?).map_err(|_| WireError::NotUtf8)?;
-    Ok(text.to_owned())
+    Ok(text)
 }
 
-fn read_value_bytes(input: &mut Reader<'_>, budget: &mut ValueBudget) -> Result<Vec<u8>> {
+fn read_value_bytes<'a>(input: &mut Reader<'a>, budget: &mut ValueBudget) -> Result<&'a [u8]> {
     let limit = MAX_MESSAGE.min(budget.remaining_bytes());
     let length = input.count(1, limit)?;
     budget
         .charge_bytes(length)
         .map_err(|_| WireError::TooLarge)?;
-    Ok(input.take(length)?.to_vec())
+    input.take(length)
 }
 
+/// A validated, immutable host update. Validation precedes mailbox replacement.
+#[derive(Debug)]
+pub struct WireInput(Vec<u8>);
+impl WireInput {
+    pub fn new(bytes: Vec<u8>) -> Result<Self> {
+        if bytes.len() > MAX_MESSAGE {
+            return Err(WireError::TooLarge);
+        }
+        let mut reader = Reader(&bytes);
+        let found = u16::read(&mut reader)?;
+        if found != PROTOCOL_VERSION {
+            return Err(WireError::Protocol {
+                expected: PROTOCOL_VERSION,
+                found,
+            });
+        }
+        visit(
+            &mut reader,
+            0,
+            &mut ValueLimits::WIRE.budget(),
+            &mut Validate,
+        )?;
+        if !reader.0.is_empty() {
+            return Err(WireError::TrailingBytes);
+        }
+        Ok(Self(bytes))
+    }
+    pub fn capacity(&self) -> usize {
+        self.0.capacity()
+    }
+    pub fn decode(&self) -> Result<Value> {
+        Value::decode(&self.0)
+    }
+    pub fn visit<'a, V: ValueVisitor<'a>>(
+        &'a self,
+        v: &mut V,
+    ) -> std::result::Result<V::Item, V::Error> {
+        visit(
+            &mut Reader(&self.0[2..]),
+            0,
+            &mut ValueLimits::WIRE.budget(),
+            v,
+        )
+    }
+}
+
+pub enum Scalar<'a> {
+    Null,
+    Bool(bool),
+    Number(f64),
+    Str(&'a str),
+    Bytes(&'a [u8]),
+}
+pub trait ValueVisitor<'a> {
+    type Item;
+    type Error: From<WireError>;
+    fn scalar(&mut self, s: Scalar<'a>) -> std::result::Result<Self::Item, Self::Error>;
+    fn start(&mut self, record: bool, count: usize)
+    -> std::result::Result<Self::Item, Self::Error>;
+    fn put(
+        &mut self,
+        target: &mut Self::Item,
+        key: Option<&'a str>,
+        index: usize,
+        item: Self::Item,
+    ) -> std::result::Result<(), Self::Error>;
+    fn finish(&mut self, _target: &Self::Item) {}
+}
+struct Validate;
+impl ValueVisitor<'_> for Validate {
+    type Item = ();
+    type Error = WireError;
+    fn scalar(&mut self, _: Scalar<'_>) -> Result<()> {
+        Ok(())
+    }
+    fn start(&mut self, _: bool, _: usize) -> Result<()> {
+        Ok(())
+    }
+    fn put(&mut self, _: &mut (), _: Option<&str>, _: usize, _: ()) -> Result<()> {
+        Ok(())
+    }
+}
+struct Owned;
+impl ValueVisitor<'_> for Owned {
+    type Item = Value;
+    type Error = WireError;
+    fn scalar(&mut self, s: Scalar<'_>) -> Result<Value> {
+        Ok(match s {
+            Scalar::Null => Value::Null,
+            Scalar::Bool(x) => Value::Bool(x),
+            Scalar::Number(x) => Value::Number(x),
+            Scalar::Str(x) => Value::Str(x.to_owned()),
+            Scalar::Bytes(x) => Value::Bytes(x.to_vec()),
+        })
+    }
+    fn start(&mut self, record: bool, count: usize) -> Result<Value> {
+        Ok(if record {
+            Value::Record(BTreeMap::new())
+        } else {
+            Value::List(Vec::with_capacity(count.min(64)))
+        })
+    }
+    fn put(&mut self, target: &mut Value, key: Option<&str>, _: usize, item: Value) -> Result<()> {
+        match (target, key) {
+            (Value::List(v), None) => v.push(item),
+            (Value::Record(m), Some(k)) => {
+                m.insert(k.to_owned(), item);
+            }
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
+}
 fn read_value(input: &mut Reader<'_>, depth: usize, budget: &mut ValueBudget) -> Result<Value> {
-    budget.charge_entry().map_err(|_| WireError::TooLarge)?;
-    Ok(match u8::read(input)? {
-        0 => Value::Null,
-        1 => Value::Bool(Wire::read(input)?),
-        2 => Value::Number(Wire::read(input)?),
-        3 => Value::Str(read_value_string(input, budget)?),
-        4 => {
-            budget.check_depth(depth).map_err(|_| WireError::TooLarge)?;
-            let count = input.count(1, budget.remaining_entries())?;
-            let mut items = Vec::with_capacity(count.min(64));
-            for _ in 0..count {
-                items.push(read_value(input, depth + 1, budget)?);
-            }
-            Value::List(items)
-        }
-        5 => {
-            budget.check_depth(depth).map_err(|_| WireError::TooLarge)?;
-            let count = input.count(5, budget.remaining_entries())?;
-            let mut map = BTreeMap::new();
-            for _ in 0..count {
-                let key = read_value_string(input, budget)?;
-                if map.last_key_value().is_some_and(|(last, _)| *last >= key) {
-                    return Err(WireError::UnorderedKeys);
-                }
-                map.insert(key, read_value(input, depth + 1, budget)?);
-            }
-            Value::Record(map)
-        }
-        6 => return Err(WireError::HandleNotAllowed),
-        7 => Value::Bytes(read_value_bytes(input, budget)?),
-        tag => return Err(WireError::UnknownTag { what: "data", tag }),
-    })
+    visit(input, depth, budget, &mut Owned)
 }
-
+fn visit<'a, V: ValueVisitor<'a>>(
+    input: &mut Reader<'a>,
+    depth: usize,
+    budget: &mut ValueBudget,
+    v: &mut V,
+) -> std::result::Result<V::Item, V::Error> {
+    budget.charge_entry().map_err(|_| WireError::TooLarge)?;
+    let scalar = match u8::read(input)? {
+        0 => Scalar::Null,
+        1 => Scalar::Bool(bool::read(input)?),
+        2 => Scalar::Number(f64::read(input)?),
+        3 => Scalar::Str(read_value_string(input, budget)?),
+        tag @ (4 | 5) => {
+            budget.check_depth(depth).map_err(|_| WireError::TooLarge)?;
+            let record = tag == 5;
+            let count = input.count(if record { 5 } else { 1 }, budget.remaining_entries())?;
+            let mut target = v.start(record, count)?;
+            let mut last = None;
+            for index in 0..count {
+                if record {
+                    let key = read_value_string(input, budget)?;
+                    if last.is_some_and(|prev| prev >= key) {
+                        return Err(WireError::UnorderedKeys.into());
+                    }
+                    last = Some(key);
+                }
+                let item = visit(input, depth + 1, budget, v)?;
+                v.put(&mut target, last, index, item)?;
+            }
+            v.finish(&target);
+            return Ok(target);
+        }
+        6 => return Err(WireError::HandleNotAllowed.into()),
+        7 => Scalar::Bytes(read_value_bytes(input, budget)?),
+        tag => return Err(WireError::UnknownTag { what: "data", tag }.into()),
+    };
+    v.scalar(scalar)
+}
 /// How many entries a collection may have, and the fewest bytes one entry takes.
 pub(crate) trait Listed {
     const LIMIT: usize;
     const SMALLEST: usize;
+    fn reserve_for_write(_items: &[Self], _out: &mut Writer)
+    where
+        Self: Sized,
+    {
+    }
 }
 
 impl Listed for Op {
+    fn reserve_for_write(items: &[Self], out: &mut Writer) {
+        if items.len() < 16 {
+            return;
+        }
+        // Text edits have a variable payload and a fixed tag, node, prop and length.
+        let mut bytes = 0usize;
+        for item in items {
+            let size = match item {
+                Op::SetText { text, .. } => 15usize.saturating_add(text.len()),
+                Op::Place { .. } => 40,
+                _ => 24,
+            };
+            bytes = bytes.saturating_add(size);
+        }
+        out.0.reserve_exact(bytes.min(MAX_MESSAGE));
+    }
     const LIMIT: usize = MAX_MESSAGE;
     const SMALLEST: usize = 9;
 }
@@ -792,6 +932,7 @@ impl Listed for TextMetrics {
 impl<T: Wire + Listed> Wire for Vec<T> {
     fn write(&self, out: &mut Writer) {
         (self.len() as u32).write(out);
+        T::reserve_for_write(self, out);
         for item in self {
             item.write(out);
         }
@@ -899,6 +1040,22 @@ pub struct SnapshotEncoder {
     count: u32,
 }
 
+/// Both representations iterate in ascending property ID order.
+pub enum SnapshotProps<'a> {
+    Map(&'a PropSet),
+    Stored(&'a crate::schema::StoredProps),
+}
+impl<'a> From<&'a PropSet> for SnapshotProps<'a> {
+    fn from(props: &'a PropSet) -> Self {
+        Self::Map(props)
+    }
+}
+impl<'a> From<&'a crate::schema::StoredProps> for SnapshotProps<'a> {
+    fn from(props: &'a crate::schema::StoredProps) -> Self {
+        Self::Stored(props)
+    }
+}
+
 impl SnapshotEncoder {
     pub fn begin(target: Target, rev: Rev, env_rev: EnvRev, expected_nodes: usize) -> Self {
         let mut out = Writer::with_capacity(expected_nodes.saturating_mul(96).saturating_add(64));
@@ -917,12 +1074,12 @@ impl SnapshotEncoder {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn push_node(
+    pub fn push_node<'a>(
         &mut self,
         id: NodeId,
         kind: ComponentId,
         parent: Option<NodeId>,
-        props: &PropSet,
+        props: impl Into<SnapshotProps<'a>>,
         binding_gen: BindingGen,
         events: EventSet,
         rect: PxRect,
@@ -932,7 +1089,16 @@ impl SnapshotEncoder {
         id.write(&mut self.out);
         kind.write(&mut self.out);
         parent.write(&mut self.out);
-        props.write(&mut self.out);
+        match props.into() {
+            SnapshotProps::Map(map) => map.write(&mut self.out),
+            SnapshotProps::Stored(props) => {
+                (props.len() as u32).write(&mut self.out);
+                for (id, value) in props.iter() {
+                    id.write(&mut self.out);
+                    value.write(&mut self.out);
+                }
+            }
+        }
         binding_gen.write(&mut self.out);
         events.write(&mut self.out);
         rect.write(&mut self.out);
@@ -977,5 +1143,24 @@ impl TextMetrics {
 
     pub fn decode_batch(bytes: &[u8]) -> Result<Vec<Self>> {
         decode(PROTOCOL_VERSION, MAX_MESSAGE, bytes)
+    }
+}
+
+#[cfg(test)]
+mod batch_storage {
+    use super::*;
+    #[test]
+    fn text_batch_avoids_geometric_buffer_slack() {
+        let ops: Vec<_> = (0..200)
+            .map(|_| Op::SetText {
+                id: NodeId(1),
+                prop: PropId(1),
+                text: "x".repeat(170),
+            })
+            .collect();
+        let mut out = Writer::with_capacity(256);
+        ops.write(&mut out);
+        assert_eq!(Vec::<Op>::read(&mut Reader(&out.0)).unwrap(), ops);
+        assert!(out.0.capacity() <= out.0.len() + 256);
     }
 }
