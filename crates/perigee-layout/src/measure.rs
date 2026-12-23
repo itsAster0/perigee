@@ -1,6 +1,8 @@
 //! Sizes of nodes without children: texts, controls and islands.
 
-use std::sync::Arc;
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
+use std::ops::Deref;
+use std::sync::{Arc, LazyLock};
 
 use perigee_types::schema::StoredProps;
 use perigee_types::text::{
@@ -24,8 +26,67 @@ pub(crate) enum LeafKind {
     Island(Island),
 }
 
+/// Text with its hash, which every look into the cache would otherwise work out again.
+#[derive(Clone)]
+pub(crate) struct Content {
+    text: Arc<TextContent>,
+    hash: u64,
+}
+
+impl Content {
+    pub fn new(text: Arc<TextContent>) -> Self {
+        // Seeded once per process, because the text can come from anywhere.
+        static SEED: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+        let hash = SEED.hash_one(&*text);
+        Self { text, hash }
+    }
+}
+
+impl Deref for Content {
+    type Target = TextContent;
+
+    fn deref(&self) -> &TextContent {
+        &self.text
+    }
+}
+
+impl PartialEq for Content {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash && self.text == other.text
+    }
+}
+
+impl Eq for Content {}
+
+/// A [`TextRequest`] as a cache key.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct TextKey {
+    pub content: Content,
+    pub width: TextWidth,
+}
+
+impl TextKey {
+    pub fn request(&self) -> TextRequest {
+        TextRequest {
+            content: self.content.text.clone(),
+            width: self.width,
+        }
+    }
+}
+
+impl Hash for TextKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let width = match self.width {
+            TextWidth::Definite(px) => u64::from(px.cast_unsigned()),
+            TextWidth::MinContent => 1 << 32,
+            TextWidth::MaxContent => 2 << 32,
+        };
+        state.write_u64(self.content.hash ^ width.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    }
+}
+
 pub(crate) struct Text {
-    pub content: Arc<TextContent>,
+    pub content: Content,
     /// A control's smallest size without the space around its label.
     pub min: Option<(i32, i32)>,
     /// The width that the last layout placed it at. Fractions next to it are measured there.
@@ -49,7 +110,7 @@ pub(crate) struct Island {
 }
 
 impl Text {
-    pub fn new(content: Arc<TextContent>, min: Option<(i32, i32)>) -> Self {
+    pub fn new(content: Content, min: Option<(i32, i32)>) -> Self {
         Self {
             content,
             min,
@@ -93,21 +154,21 @@ pub(crate) struct Measurer<'a> {
 }
 
 impl Measurer<'_> {
-    fn text(&mut self, node: NodeId, content: &Arc<TextContent>, width: TextWidth) -> Measured {
+    fn text(&mut self, node: NodeId, content: &Content, width: TextWidth) -> Measured {
         if self.fault.is_some() {
             return Measured::default();
         }
-        let request = TextRequest {
+        let key = TextKey {
             content: content.clone(),
             width,
         };
-        if let Some(measured) = self.cache.get(&request) {
+        if let Some(measured) = self.cache.get(&key) {
             return measured;
         }
         self.stats.port_calls += 1;
-        match self.port.measure(&request).and_then(|it| check(&it)) {
+        match self.port.measure(&key.request()).and_then(|it| check(&it)) {
             Ok(measured) => {
-                self.cache.insert(request, measured);
+                self.cache.insert(key, measured);
                 measured
             }
             Err(error) => {

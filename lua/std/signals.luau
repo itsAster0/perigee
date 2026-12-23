@@ -442,28 +442,21 @@ local function effect(fn: () -> ())
 	end)
 end
 
+-- Reads and applies in one protected call. Only the reading is followed and has to be pure.
+local function read_and_apply(reader: any)
+	local read = reader.read
+	local value = read()
+	now.reader, now.pure = nil, false
+	reader.apply(reader.node_id, reader.field, reader.prop_num, value, read)
+end
+
 -- Shared step callback for scalar dynamic props — avoids allocating per-prop closures.
 local function run_prop_step(reader: any)
 	local scope = reader.scope
-	local ok, result = owner.run_in(scope, nil, reader, true, false, "getter", reader.read)
-	if ok then
-		ok, result = owner.run_in(
-			scope,
-			nil,
-			nil,
-			false,
-			false,
-			"getter",
-			reader.apply,
-			reader.node_id,
-			reader.field,
-			reader.prop_num,
-			result,
-			reader.read
-		)
-	end
+	local ok, failure =
+		owner.run_in(scope, nil, reader, true, false, "getter", read_and_apply, reader)
 	if not ok then
-		scope.boundary.fail(result)
+		scope.boundary.fail(failure)
 	end
 end
 
@@ -572,8 +565,15 @@ local function flush()
 	while #queue > 0 do
 		local round = queue
 		queue = {}
-		if #round > 1 then
-			table.sort(round, by_order)
+		-- Mostly in order already, and checking that costs far less than sorting.
+		local before = 0
+		for _, reader in round do
+			local order = reader.order
+			if order < before then
+				table.sort(round, by_order)
+				break
+			end
+			before = order
 		end
 		for _, reader in round do
 			if now.fatal then

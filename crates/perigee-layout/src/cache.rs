@@ -1,10 +1,12 @@
 //! Measured text, bounded by entries and by estimated bytes. Obsolete metric generations go
 //! first, then the oldest use.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use perigee_types::MemoryPressure;
-use perigee_types::text::TextRequest;
+
+use crate::FastMap;
+use crate::measure::TextKey;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CacheLimits {
@@ -29,9 +31,9 @@ struct Entry {
 
 pub(crate) struct TextCache {
     limits: CacheLimits,
-    entries: HashMap<TextRequest, Entry>,
+    entries: FastMap<TextKey, Entry>,
     /// By metric generation, then last use.
-    order: BTreeMap<(u32, u64), TextRequest>,
+    order: BTreeMap<(u32, u64), TextKey>,
     bytes: usize,
     clock: u64,
 }
@@ -40,14 +42,14 @@ impl TextCache {
     pub fn new(limits: CacheLimits) -> Self {
         Self {
             limits,
-            entries: HashMap::new(),
+            entries: FastMap::default(),
             order: BTreeMap::new(),
             bytes: 0,
             clock: 0,
         }
     }
 
-    pub fn get(&mut self, request: &TextRequest) -> Option<Measured> {
+    pub fn get(&mut self, request: &TextKey) -> Option<Measured> {
         let entry = self.entries.get_mut(request)?;
         let generation = request.content.key.generation;
         self.clock += 1;
@@ -59,7 +61,7 @@ impl TextCache {
     }
 
     /// An answer that is larger than the whole cache isn't kept.
-    pub fn insert(&mut self, request: TextRequest, measured: Measured) {
+    pub fn insert(&mut self, request: TextKey, measured: Measured) {
         let bytes = estimate(&request);
         if bytes > self.limits.bytes || self.limits.entries == 0 {
             return;
@@ -108,7 +110,7 @@ impl TextCache {
         }
     }
 
-    fn remove(&mut self, request: &TextRequest) {
+    fn remove(&mut self, request: &TextKey) {
         if let Some(entry) = self.entries.remove(request) {
             self.bytes -= entry.bytes;
             self.order
@@ -135,7 +137,7 @@ impl TextCache {
                 };
                 let target_entries = (self.entries.len() / 2).min(self.limits.entries / 2);
                 let target_bytes = self.limits.bytes / 2;
-                let stale: Vec<TextRequest> = self
+                let stale: Vec<TextKey> = self
                     .order
                     .iter()
                     .take_while(|((generation, _), _)| *generation < newest_gen)
@@ -163,15 +165,15 @@ impl TextCache {
 }
 
 /// Charges shared text to every entry, so the real use is at most this.
-fn estimate(request: &TextRequest) -> usize {
+fn estimate(request: &TextKey) -> usize {
     let content = &request.content;
     let spans: usize = (content.spans.iter())
         .map(|span| span.text.len() + size_of_val(span))
         .sum();
     let names = content.key.locale.len() + content.style.control.as_ref().map_or(0, |it| it.len());
     // Both maps keep some room free.
-    2 * (size_of::<TextRequest>() * 2 + size_of::<Entry>() + size_of::<(u32, u64)>())
-        + size_of_val(&**content)
+    2 * (size_of::<TextKey>() * 2 + size_of::<Entry>() + size_of::<(u32, u64)>())
+        + size_of_val::<perigee_types::text::TextContent>(content)
         + size_of_val(&*content.key)
         + names
         + spans
@@ -187,16 +189,17 @@ mod tests {
     };
 
     use super::*;
+    use crate::measure::Content;
 
-    fn request(text: &str) -> TextRequest {
+    fn request(text: &str) -> TextKey {
         request_with(text, 0, 0)
     }
 
-    fn request_gen(text: &str, generation: u32) -> TextRequest {
+    fn request_gen(text: &str, generation: u32) -> TextKey {
         request_with(text, generation, 0)
     }
 
-    fn request_with(text: &str, generation: u32, selection: u64) -> TextRequest {
+    fn request_with(text: &str, generation: u32, selection: u64) -> TextKey {
         let span = MetricSpan {
             text: text.to_owned(),
             size: None,
@@ -228,8 +231,8 @@ mod tests {
                 selection,
             }),
         };
-        TextRequest {
-            content: Arc::new(content),
+        TextKey {
+            content: Content::new(Arc::new(content)),
             width: TextWidth::MaxContent,
         }
     }

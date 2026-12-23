@@ -193,6 +193,9 @@ local function For(props: {
 	local scratch_keys: { string | number } = {}
 	local scratch_seen: { [string | number]: number } = {}
 	local scratch_kept: { [string | number]: Row } = {}
+	-- The items that the rows show now, in order, and where the next list differs.
+	local shown: { any } = {}
+	local moved: { number } = {}
 
 	-- Checks the whole list in one protected pure scope instead of per-item `owner.run`.
 	local function read_keys_inner(items: { any }, count: number): { string | number }
@@ -242,8 +245,64 @@ local function For(props: {
 		return result
 	end
 
+	local function keeps_keys(items: { any }, found: number): boolean
+		for index = 1, found do
+			local at = moved[index]
+			local item = items[at]
+			if item == nil or key(item) ~= region.items[at].key then
+				return false
+			end
+		end
+		return true
+	end
+
+	-- Most updates change a few rows and keep the order. Asks only those rows for their keys. The
+	-- others show the same item, so their keys are the same. Returns false if there is more to do.
+	local function update_in_place(items: any): boolean
+		local count = #shown
+		if
+			count == 0
+			or type(items) ~= "table"
+			or #items ~= count
+			or next(items, count) ~= nil
+		then
+			return false
+		end
+		local found = 0
+		for at = 1, count do
+			if not rawequal(items[at], shown[at]) then
+				found += 1
+				moved[found] = at
+			end
+		end
+		if found == 0 then
+			return true
+		end
+		local ok, same =
+			owner.run_in(scope, nil, nil, true, false, "setup", keeps_keys, items, found)
+		-- The whole check finds the failure again and names the item.
+		if not ok or not same then
+			return false
+		end
+		for index = 1, found do
+			local at = moved[index]
+			local item = items[at]
+			local row = rows[region.items[at].key :: any]
+			shown[at] = item
+			row.item = item
+			row.set(item)
+			rebind(row.scope)
+		end
+		return true
+	end
+
 	react(scope, function()
 		local items = each()
+		if update_in_place(items) then
+			return
+		end
+		-- If a row fails to build, the next update has to look at everything.
+		table.clear(shown)
 		local keys = read_keys(items)
 		local count = #keys
 		local prev_items = region.items
@@ -282,6 +341,7 @@ local function For(props: {
 					rebind(row.scope)
 				end
 			end
+			table.move(items, 1, count, 1, shown)
 			return
 		end
 		local order: { Slot } = table.create(count) :: any
@@ -309,6 +369,7 @@ local function For(props: {
 		end
 		started = true
 		nodes.arrange(region, order)
+		table.move(items, 1, count, 1, shown)
 	end)
 	return node
 end

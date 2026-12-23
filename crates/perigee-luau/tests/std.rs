@@ -629,8 +629,68 @@ fn key_removal_disposes_once() {
     assert!(nodes > 0 && screen.tree.is_empty());
 }
 
+const COUNTED_ROWS: &str = "local items, set = ui.signal({
+            { id = 'a', title = 'A' }, { id = 'b', title = 'B' }, { id = 'c', title = 'C' },
+        })
+        local shown, show = ui.signal('')
+        local asked = 0
+        local function step(label, run) return ui.Button({ label = label, on_press = run }) end
+        local a, b, c = unpack(items())
+        return ui.View({
+            ui.For({
+                each = items,
+                key = function(item) asked += 1 return item.id end,
+                render = function(item)
+                    return ui.Text({ text = function() return item().title end })
+                end,
+            }),
+            ui.Text({ text = function() return 'log ' .. shown() end }),
+            step('rename', function() set({ a, { id = 'b', title = 'B2' }, c }) end),
+            step('back', function() set({ a, b, c }) end),
+            step('replace', function() set({ a, { id = 'd', title = 'D' }, c }) end),
+            step('twin', function() set({ a, { id = 'a', title = 'A2' }, c }) end),
+            step('count', function() show(tostring(asked)) asked = 0 end),
+        })";
+
+#[test]
+fn keyed_for_asks_only_changed_rows_for_their_keys() {
+    let mut screen = Screen::of(COUNTED_ROWS);
+    screen.press("count");
+    assert_eq!(rows(&screen), "A B C log 3");
+    let ops = screen.press("rename");
+    assert!(matches!(ops[..], [Op::SetText { .. }]), "{ops:?}");
+    screen.press("count");
+    assert_eq!(rows(&screen), "A B2 C log 1");
+    screen.press("back");
+    assert_eq!(rows(&screen), "A B C log 1");
+}
+
+#[test]
+fn keyed_for_sees_a_new_key_at_the_same_length() {
+    let mut screen = Screen::of(COUNTED_ROWS);
+    screen.press("rename");
+    let ops = screen.press("replace");
+    assert!(
+        ops.iter().any(|op| matches!(op, Op::Create { .. })),
+        "{ops:?}"
+    );
+    assert_eq!(rows(&screen), "A D C log ");
+    // The quick path works again on what the whole check left.
+    screen.press("back");
+    screen.press("rename");
+    assert_eq!(rows(&screen), "A B2 C log ");
+}
+
 #[test]
 fn bad_lists_change_nothing() {
+    let mut screen = Screen::of(COUNTED_ROWS);
+    let before = screen.tree.snapshot();
+    let failure = ending(screen.try_press("twin"));
+    assert!(
+        failure.contains("items 1 and 2 have the same key"),
+        "{failure}"
+    );
+    assert_eq!(screen.tree.snapshot(), before);
     for (press, message) in [
         (
             "twice",

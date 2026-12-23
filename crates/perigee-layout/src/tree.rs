@@ -1,6 +1,6 @@
 //! A Taffy node for every attached UI node, and the rectangles the renderer has.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use perigee_types::env::Metrics;
@@ -10,8 +10,8 @@ use perigee_types::schema::{
     TextRole,
 };
 use perigee_types::text::{
-    Finite, MeasureError, MetricSpan, MetricsKey, TextContent, TextDirection, TextPort,
-    TextRequest, TextStyle, TextWidth,
+    Finite, MeasureError, MetricSpan, MetricsKey, TextContent, TextDirection, TextPort, TextStyle,
+    TextWidth,
 };
 use perigee_types::wire::{Changes, MAX_TEXT_BATCH, NodeRecord, Op};
 use perigee_types::{
@@ -20,7 +20,7 @@ use perigee_types::{
 use taffy::prelude::{AlignItems, Dimension, FlexDirection, Size, Style, TaffyMaxContent};
 
 use crate::cache::{CacheLimits, Measured, TextCache};
-use crate::measure::{Island, Leaf, LeafKind, Measurer, Text};
+use crate::measure::{Content, Island, Leaf, LeafKind, Measurer, Text, TextKey};
 use crate::snap::Edge;
 use crate::style::{Flow, Parent, Props};
 use crate::{
@@ -65,6 +65,69 @@ struct Placed {
     rect: PxRect,
     content: Option<(i32, i32)>,
     measure_rev: Option<MeasureRev>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Axis {
+    start: f64,
+    start_px: i32,
+    end: Edge,
+    /// Where the next child may begin: here, or at the end of the previous one.
+    last: Edge,
+}
+impl Axis {
+    fn child(&self, location: f32, size: f32) -> Result<Self> {
+        let start = self.start + f64::from(location);
+        let first = Edge::touching(start, self.last)?;
+        // All of a tiny parent minus its padding can be less than nothing.
+        let size = f64::from(size.max(0.0));
+        let end = if size.fract() == 0.0 {
+            // Text never loses a pixel, because its last line could go with it.
+            first.plus(size)?
+        } else {
+            Edge::touching(start + size, self.end)?
+        };
+        Ok(Self {
+            start,
+            start_px: first.px,
+            end,
+            last: first,
+        })
+    }
+}
+struct Above {
+    x: Axis,
+    y: Axis,
+    /// Its place in the result, if it scrolls.
+    scroll: Option<usize>,
+}
+
+/// Lists that every pass fills again.
+#[derive(Default)]
+struct Scratch {
+    places: Vec<Spot>,
+    above: Vec<Above>,
+    next: Vec<(NodeId, usize)>,
+}
+
+impl Scratch {
+    /// Gives back what a much larger screen needed.
+    fn trim(&mut self) {
+        let keep = (self.places.len() * 2).max(256);
+        self.places.shrink_to(keep);
+        self.above.shrink_to(keep);
+        self.next.shrink_to(keep);
+    }
+}
+
+/// Where one node goes in a pass, with what the later steps would look up again.
+struct Spot {
+    id: NodeId,
+    taffy: taffy::NodeId,
+    place: Placed,
+    text: bool,
+    /// Differs from the last published place, or may still come to.
+    moved: bool,
 }
 
 /// The part of the environment that layout depends on.
@@ -113,6 +176,7 @@ pub struct Layout {
     failed: bool,
     cache: TextCache,
     stats: Stats,
+    scratch: Scratch,
 }
 
 impl Layout {
@@ -142,6 +206,7 @@ impl Layout {
             failed: false,
             cache: TextCache::new(limits),
             stats: Stats::default(),
+            scratch: Scratch::default(),
         }
     }
 
@@ -245,9 +310,13 @@ impl Layout {
         let mut may_cap = true;
         while left > 0 {
             self.compute(text)?;
-            let places = self.snapped()?;
-            match self.settle(&places, text, may_cap)? {
-                Settled::Yes => return Ok(self.publish(&places)),
+            let mut scratch = std::mem::take(&mut self.scratch);
+            let done = self.place(&mut scratch, text, may_cap);
+            scratch.trim();
+            self.scratch = scratch;
+            let (settled, ops) = done?;
+            match settled {
+                Settled::Yes => return Ok(ops),
                 // Comes on top of the passes, once.
                 Settled::Capped => may_cap = false,
                 Settled::No => left -= 1,
@@ -1039,7 +1108,7 @@ impl Layout {
         let capacity = checks.len().min(MAX_TEXT_BATCH);
         let mut nodes = Vec::with_capacity(capacity);
         let mut requests = Vec::with_capacity(capacity);
-        let mut seen = HashSet::with_capacity(capacity);
+        let mut seen = FastSet::with_capacity_and_hasher(capacity, Default::default());
         for &(id, width_px, _) in &checks {
             let Some(node) = self.nodes.get(&id) else {
                 continue;
@@ -1051,7 +1120,7 @@ impl Layout {
             else {
                 continue;
             };
-            let request = TextRequest {
+            let request = TextKey {
                 content: text.content.clone(),
                 width: TextWidth::Definite(width_px),
             };
@@ -1068,7 +1137,7 @@ impl Layout {
             {
                 self.stats.port_calls += 1;
                 let measured_batch = port
-                    .measure_batch(req_chunk)
+                    .measure_batch(&req_chunk.iter().map(TextKey::request).collect::<Vec<_>>())
                     .map_err(|error| LayoutFault::Measure {
                         node: node_chunk[0],
                         error,
@@ -1114,7 +1183,7 @@ impl Layout {
                 continue;
             };
             let request = match self.taffy.get_node_context(taffy).map(|leaf| &leaf.kind) {
-                Some(LeafKind::Text(text)) => TextRequest {
+                Some(LeafKind::Text(text)) => TextKey {
                     content: text.content.clone(),
                     width: TextWidth::Definite(width_px),
                 },
@@ -1160,7 +1229,7 @@ impl Layout {
         }
         let mut nodes = Vec::new();
         let mut requests = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = FastSet::default();
         for &id in &self.dirty_texts {
             let Some(node) = self.nodes.get(&id) else {
                 continue;
@@ -1177,7 +1246,7 @@ impl Layout {
             };
             let (first, second) = self.pre_measure_widths(id, text);
             for width in [first, second].into_iter().flatten() {
-                let request = TextRequest {
+                let request = TextKey {
                     content: text.content.clone(),
                     width,
                 };
@@ -1194,12 +1263,12 @@ impl Layout {
                 .zip(requests.chunks(MAX_TEXT_BATCH))
             {
                 self.stats.port_calls += 1;
-                let metrics =
-                    port.measure_batch(req_chunk)
-                        .map_err(|error| LayoutFault::Measure {
-                            node: node_chunk[0],
-                            error,
-                        })?;
+                let metrics = port
+                    .measure_batch(&req_chunk.iter().map(TextKey::request).collect::<Vec<_>>())
+                    .map_err(|error| LayoutFault::Measure {
+                        node: node_chunk[0],
+                        error,
+                    })?;
                 if metrics.len() != req_chunk.len() {
                     return Err(LayoutFault::Measure {
                         node: node_chunk[0],
@@ -1242,54 +1311,45 @@ impl Layout {
         fault.map_or(Ok(()), Err)
     }
 
+    fn place(
+        &mut self,
+        scratch: &mut Scratch,
+        text: &dyn TextPort,
+        may_cap: bool,
+    ) -> Result<(Settled, Vec<Op>)> {
+        self.snapped(scratch)?;
+        let places = &scratch.places;
+        let settled = self.settle(places, text, may_cap)?;
+        let ops = if matches!(settled, Settled::Yes) {
+            self.publish(places)
+        } else {
+            Vec::new()
+        };
+        Ok((settled, ops))
+    }
+
     /// Snaps every absolute edge once. Sizes and local positions are differences between edges.
-    fn snapped(&self) -> Result<Vec<(NodeId, Placed)>> {
-        #[derive(Clone, Copy, Default)]
-        struct Axis {
-            start: f64,
-            start_px: i32,
-            end: Edge,
-            /// Where the next child may begin: here, or at the end of the previous one.
-            last: Edge,
-        }
-        impl Axis {
-            fn child(&self, location: f32, size: f32) -> Result<Self> {
-                let start = self.start + f64::from(location);
-                let first = Edge::touching(start, self.last)?;
-                // All of a tiny parent minus its padding can be less than nothing.
-                let size = f64::from(size.max(0.0));
-                let end = if size.fract() == 0.0 {
-                    // Text never loses a pixel, because its last line could go with it.
-                    first.plus(size)?
-                } else {
-                    Edge::touching(start + size, self.end)?
-                };
-                Ok(Self {
-                    start,
-                    start_px: first.px,
-                    end,
-                    last: first,
-                })
-            }
-        }
-        struct Above {
-            x: Axis,
-            y: Axis,
-            /// Its place in the result, if it scrolls.
-            scroll: Option<usize>,
-        }
+    fn snapped(&self, scratch: &mut Scratch) -> Result<()> {
         let area = self.now.as_ref().map(|now| now.area).unwrap_or_default();
         let outside = |start: i32| Axis {
             start: start.into(),
             ..Axis::default()
         };
-        let mut places: Vec<(NodeId, Placed)> = Vec::with_capacity(self.nodes.len());
-        let mut above = vec![Above {
+        let Scratch {
+            places,
+            above,
+            next,
+        } = scratch;
+        places.clear();
+        above.clear();
+        next.clear();
+        places.reserve(self.nodes.len());
+        above.push(Above {
             x: outside(area.x),
             y: outside(area.y),
             scroll: None,
-        }];
-        let mut next: Vec<(NodeId, usize)> = self.roots.iter().rev().map(|id| (*id, 0)).collect();
+        });
+        next.extend(self.roots.iter().rev().map(|id| (*id, 0)));
         while let Some((id, parent)) = next.pop() {
             let node = self.node(id)?;
             let layout = self.taffy.layout(node.taffy).expect("the node exists");
@@ -1331,7 +1391,7 @@ impl Layout {
                 };
                 let whole = |length: f32| snap::nearest(length.into());
                 if let Some(scroll) = parent.scroll
-                    && let (_, Placed { content, .. }) = &mut places[scroll]
+                    && let Placed { content, .. } = &mut places[scroll].place
                     && let Some((width, height)) = content
                 {
                     *width = (*width).max(
@@ -1350,29 +1410,35 @@ impl Layout {
             let spec = self.components.get(node.kind);
             let scrolls = spec.is_some_and(|it| matches!(it.measure, Measure::Scroll { .. }));
             let scroll = scrolls.then_some(places.len());
-            let measure_rev = self
-                .taffy
-                .get_node_context(node.taffy)
-                .and_then(|leaf| match &leaf.kind {
-                    LeafKind::Island(island) => Some(island.measure_rev),
-                    _ => None,
-                });
-            places.push((
-                id,
-                Placed {
-                    rect,
-                    content: scrolls.then_some((0, 0)),
-                    measure_rev,
+            let (measure_rev, text) = match self.taffy.get_node_context(node.taffy) {
+                Some(leaf) => match &leaf.kind {
+                    LeafKind::Island(island) => (Some(island.measure_rev), false),
+                    LeafKind::Text(_) => (None, true),
+                    LeafKind::Sized(..) => (None, false),
                 },
-            ));
+                None => (None, false),
+            };
+            let place = Placed {
+                rect,
+                content: scrolls.then_some((0, 0)),
+                measure_rev,
+            };
+            places.push(Spot {
+                id,
+                taffy: node.taffy,
+                place,
+                text,
+                // The content's size isn't known yet.
+                moved: scrolls || node.placed != Some(place),
+            });
             if !node.children.is_empty() {
                 next.extend(node.children.iter().rev().map(|id| (*id, above.len())));
                 above.push(Above { x, y, scroll });
             }
         }
-        for (id, place) in &mut places {
+        for Spot { taffy, place, .. } in places.iter_mut() {
             if let Some((width, height)) = &mut place.content {
-                let layout = self.taffy.layout(self.node(*id)?.taffy);
+                let layout = self.taffy.layout(*taffy);
                 let layout = layout.expect("the node exists");
                 let end = |padding: f32, border: f32| {
                     snap::nearest(f64::from(padding) + f64::from(border))
@@ -1384,23 +1450,21 @@ impl Layout {
                 *height = (*height).max(place.rect.h);
             }
         }
-        Ok(places)
+        Ok(())
     }
 
     /// Text has to be measured at the width it is drawn at, and get the height for it.
-    fn settle(
-        &mut self,
-        places: &[(NodeId, Placed)],
-        port: &dyn TextPort,
-        may_cap: bool,
-    ) -> Result<Settled> {
+    fn settle(&mut self, places: &[Spot], port: &dyn TextPort, may_cap: bool) -> Result<Settled> {
         // Pre-batch any uncached exact widths needed by `settle` so wrapped/resized texts don't
         // fall back to N unbatched FFI `port.measure()` calls.
         let mut batch_nodes: Vec<NodeId> = Vec::new();
-        let mut batch_requests: Vec<TextRequest> = Vec::new();
-        let mut batch_seen: HashSet<TextRequest> = HashSet::new();
-        for (id, place) in places {
-            let taffy = self.nodes[id].taffy;
+        let mut batch_requests: Vec<TextKey> = Vec::new();
+        let mut batch_seen: FastSet<TextKey> = FastSet::default();
+        for Spot {
+            id, taffy, place, ..
+        } in places.iter().filter(|spot| spot.text)
+        {
+            let taffy = *taffy;
             let layout = *self.taffy.layout(taffy).expect("the node exists");
             let Some(LeafKind::Text(text)) =
                 self.taffy.get_node_context(taffy).map(|leaf| &leaf.kind)
@@ -1421,7 +1485,7 @@ impl Layout {
                 {
                     continue;
                 }
-                let req = TextRequest {
+                let req = TextKey {
                     content: text.content.clone(),
                     width: TextWidth::Definite(w),
                 };
@@ -1437,12 +1501,12 @@ impl Layout {
                 .zip(batch_requests.chunks(MAX_TEXT_BATCH))
             {
                 self.stats.port_calls += 1;
-                let metrics =
-                    port.measure_batch(req_chunk)
-                        .map_err(|error| LayoutFault::Measure {
-                            node: node_chunk[0],
-                            error,
-                        })?;
+                let metrics = port
+                    .measure_batch(&req_chunk.iter().map(TextKey::request).collect::<Vec<_>>())
+                    .map_err(|error| LayoutFault::Measure {
+                        node: node_chunk[0],
+                        error,
+                    })?;
                 if metrics.len() != req_chunk.len() {
                     return Err(LayoutFault::Measure {
                         node: node_chunk[0],
@@ -1467,8 +1531,11 @@ impl Layout {
             spoiled: Vec::new(),
         };
         let mut changed = Vec::new();
-        for (id, place) in places {
-            let taffy = self.nodes[id].taffy;
+        for Spot {
+            id, taffy, place, ..
+        } in places.iter().filter(|spot| spot.text)
+        {
+            let taffy = *taffy;
             let layout = *self.taffy.layout(taffy).expect("the node exists");
             let leaf = self.taffy.get_node_context_mut(taffy);
             let Some(LeafKind::Text(text)) = leaf.map(|leaf| &mut leaf.kind) else {
@@ -1513,10 +1580,10 @@ impl Layout {
         fault.map_or(Ok(settled), Err)
     }
 
-    fn publish(&mut self, places: &[(NodeId, Placed)]) -> Vec<Op> {
+    fn publish(&mut self, places: &[Spot]) -> Vec<Op> {
         let mut deltas: FastMap<NodeId, (Option<Placed>, Placed)> = FastMap::default();
         let mut changed_order: Vec<NodeId> = Vec::new();
-        for &(id, place) in places {
+        for &Spot { id, place, .. } in places.iter().filter(|spot| spot.moved) {
             let node = self.nodes.get_mut(&id).expect("it was just placed");
             if node.placed != Some(place) {
                 let prev = node.placed;
@@ -1907,7 +1974,7 @@ impl Controls<'_> {
             )
         });
         Ok((
-            Text::new(Arc::new(content), min),
+            Text::new(Content::new(Arc::new(content)), min),
             frame.map(|frame| frame.inset).unwrap_or_default(),
         ))
     }
