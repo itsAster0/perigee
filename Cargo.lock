@@ -864,6 +864,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "perigee-plugin-table"
+version = "0.0.0"
+dependencies = [
+ "memchr",
+ "perigee-builtins",
+ "perigee-core",
+ "perigee-luau",
+ "perigee-pack",
+ "perigee-sdk",
+ "perigee-test",
+ "perigee-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "perigee-plugin-tuning"
 version = "0.0.0"
 dependencies = [

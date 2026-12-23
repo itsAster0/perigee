@@ -492,6 +492,34 @@ after the arguments, or first if there are none. `perigee generate` writes the t
 - Whoever holds a handle can call its methods without importing the module. The pack must still
   declare the module and hold its grants.
 
+#### Rows in Rust
+
+`@perigee/table` (`crates/perigee-plugin-table`, opt-in) keeps rows in Rust and gives the script a
+handle. One call filters, searches, sorts and returns a page:
+
+```lua
+local tables = require("@perigee/table")
+local orders = tables.create({ key = "id", fields = { id = "number", title = "string", due = "number" } })
+local state = orders:watch()
+
+ui.For({
+	each = function()
+		state.value() -- Ask again when the rows change.
+		return orders:query({ search = text(), sort = { { field = "due" } }, limit = 50 }).rows
+	end,
+	key = function(row) return row.id end,
+	render = render_order,
+})
+```
+
+- Use it from about a thousand rows. A call and its result cost more than a loop over a short list.
+- `load_json` reads JSON text on a worker. The rows never become Lua tables.
+  `replace = true` makes the text the whole table, such as after a sync. Loading what is already
+  there wakes nobody.
+- `upsert` changes the given fields of known rows. A refused change leaves every row as it was.
+- `TablePlugin::max_bytes` limits what the tables of one screen hold together. A table is freed
+  with the scope that created it.
+
 ### 2. Native components
 
 A component is a schema plus platform code:

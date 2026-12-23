@@ -67,6 +67,7 @@ const AGREED: &[&str] = &[
     "async-executor",
     "blake3",
     "insta",
+    "memchr",
     "proptest",
     "rustix",
     "serde",
@@ -436,6 +437,12 @@ fn forbidden_direct_edges_are_named() {
         ),
         (
             "perigee-plugin-util",
+            "perigee-core",
+            Kind::Production,
+            "breaks the layers",
+        ),
+        (
+            "perigee-plugin-table",
             "perigee-core",
             Kind::Production,
             "breaks the layers",

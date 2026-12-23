@@ -1,0 +1,312 @@
+{
+  "module": "@perigee/table",
+  "version": "1.0",
+  "doc": "Rows that stay in Rust. Scripts ask for the page that they show.",
+  "limits": {
+    "max_arg_bytes": 4194304,
+    "max_result_bytes": 1048576
+  },
+  "ops": [
+    {
+      "id": 1,
+      "name": "create",
+      "mode": "sync",
+      "doc": "Makes an empty table. It lives as long as the part of the screen that made it.",
+      "args": {
+        "key": {
+          "type": "string",
+          "doc": "The field that identifies a row. A number or a string."
+        },
+        "fields": {
+          "type": {
+            "map": {
+              "choice": [
+                "number",
+                "string",
+                "boolean"
+              ]
+            }
+          },
+          "doc": "Every field and its type. Any of them except the key may be missing in a row."
+        }
+      },
+      "result": {
+        "type": "handle",
+        "provider": "@perigee/table",
+        "resource": "table"
+      }
+    },
+    {
+      "id": 2,
+      "name": "upsert",
+      "mode": "sync",
+      "receiver": "table",
+      "doc": "Adds rows, or changes the given fields of rows whose key is known. Returns how many rows it was given.",
+      "args": {
+        "table": {
+          "type": "handle",
+          "provider": "@perigee/table",
+          "resource": "table"
+        },
+        "rows": {
+          "list": {
+            "map": "any"
+          }
+        }
+      },
+      "result": "int"
+    },
+    {
+      "id": 3,
+      "name": "load_json",
+      "mode": "async",
+      "receiver": "table",
+      "doc": "Like `upsert`, from the text of a JSON array of objects. It runs on a worker, ignores unknown fields and changes nothing if it fails.",
+      "args": {
+        "table": {
+          "type": "handle",
+          "provider": "@perigee/table",
+          "resource": "table"
+        },
+        "json": "string",
+        "path": {
+          "type": "string",
+          "optional": true,
+          "doc": "Where the array is, such as `data.items`. The whole text by default."
+        },
+        "replace": {
+          "type": "bool",
+          "optional": true,
+          "doc": "Makes the text the whole table, in its order. Rows and fields that it lacks are gone, and so are changes made while it loads."
+        }
+      },
+      "result": "int"
+    },
+    {
+      "id": 4,
+      "name": "remove",
+      "mode": "sync",
+      "receiver": "table",
+      "doc": "Removes rows by key. Returns how many there were.",
+      "args": {
+        "table": {
+          "type": "handle",
+          "provider": "@perigee/table",
+          "resource": "table"
+        },
+        "keys": {
+          "list": "any"
+        }
+      },
+      "result": "int"
+    },
+    {
+      "id": 5,
+      "name": "query",
+      "mode": "sync",
+      "receiver": "table",
+      "doc": "Filters, searches, sorts and returns one page. Rows keep the order they were added in where the sort leaves them equal.",
+      "args": {
+        "table": {
+          "type": "handle",
+          "provider": "@perigee/table",
+          "resource": "table"
+        },
+        "where": {
+          "type": {
+            "list": {
+              "record": {
+                "field": "string",
+                "op": {
+                  "choice": [
+                    "eq",
+                    "ne",
+                    "lt",
+                    "le",
+                    "gt",
+                    "ge"
+                  ]
+                },
+                "value": "any"
+              }
+            }
+          },
+          "optional": true,
+          "doc": "Rows must pass every condition. A missing value only passes `eq` and `ne`."
+        },
+        "search": {
+          "type": {
+            "record": {
+              "text": "string",
+              "fields": {
+                "optional": {
+                  "list": "string"
+                }
+              }
+            }
+          },
+          "optional": true,
+          "doc": "Rows must contain the text in one of the fields, whatever its case. All text fields by default."
+        },
+        "sort": {
+          "type": {
+            "list": {
+              "record": {
+                "field": "string",
+                "descending": {
+                  "optional": "bool"
+                }
+              }
+            }
+          },
+          "optional": true,
+          "doc": "Text sorts without regard to case. Missing values come last."
+        },
+        "offset": {
+          "type": "int",
+          "optional": true
+        },
+        "limit": {
+          "type": "int",
+          "optional": true,
+          "doc": "100 by default."
+        },
+        "fields": {
+          "type": {
+            "list": "string"
+          },
+          "optional": true,
+          "doc": "What to return of each row. Everything by default."
+        }
+      },
+      "result": {
+        "record": {
+          "total": "int",
+          "rows": {
+            "list": {
+              "map": "any"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "get",
+      "mode": "sync",
+      "receiver": "table",
+      "doc": "One row by key.",
+      "args": {
+        "table": {
+          "type": "handle",
+          "provider": "@perigee/table",
+          "resource": "table"
+        },
+        "key": "any"
+      },
+      "result": {
+        "optional": {
+          "map": "any"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "name": "totals",
+      "mode": "sync",
+      "receiver": "table",
+      "doc": "Adds up a number field of the rows that pass. `count` counts rows that have a value.",
+      "args": {
+        "table": {
+          "type": "handle",
+          "provider": "@perigee/table",
+          "resource": "table"
+        },
+        "field": "string",
+        "where": {
+          "type": {
+            "list": {
+              "record": {
+                "field": "string",
+                "op": {
+                  "choice": [
+                    "eq",
+                    "ne",
+                    "lt",
+                    "le",
+                    "gt",
+                    "ge"
+                  ]
+                },
+                "value": "any"
+              }
+            }
+          },
+          "optional": true,
+          "doc": "Rows must pass every condition. A missing value only passes `eq` and `ne`."
+        },
+        "search": {
+          "type": {
+            "record": {
+              "text": "string",
+              "fields": {
+                "optional": {
+                  "list": "string"
+                }
+              }
+            }
+          },
+          "optional": true,
+          "doc": "Rows must contain the text in one of the fields, whatever its case. All text fields by default."
+        }
+      },
+      "result": {
+        "record": {
+          "count": "int",
+          "sum": "number",
+          "min": {
+            "optional": "number"
+          },
+          "max": {
+            "optional": "number"
+          }
+        }
+      }
+    },
+    {
+      "id": 8,
+      "name": "watch",
+      "mode": "state",
+      "receiver": "table",
+      "doc": "Changes whenever the rows do, but not when they are set to what they already are. Read it in a getter that queries the table.",
+      "args": {
+        "table": {
+          "type": "handle",
+          "provider": "@perigee/table",
+          "resource": "table"
+        }
+      },
+      "result": {
+        "record": {
+          "version": "int",
+          "count": "int"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "name": "close",
+      "mode": "sync",
+      "receiver": "table",
+      "doc": "Frees the rows now.",
+      "args": {
+        "table": {
+          "type": "handle",
+          "provider": "@perigee/table",
+          "resource": "table"
+        }
+      },
+      "result": "bool"
+    }
+  ]
+}
