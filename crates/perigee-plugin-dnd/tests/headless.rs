@@ -152,9 +152,9 @@ fn without_access_nothing_changes() {
         set("done", {})"#,
         true,
     );
-    for _ in 0..1000 {
-        engine.settle();
-    }
+    // Only the loop asks this often, so the refusal came before.
+    let enough = fake.asked() + 20;
+    settle(&mut engine, || fake.asked() >= enough);
     assert!(fake.rule().is_none());
     fake.set_granted(true);
     settle(&mut engine, || named(&fake, "done"));

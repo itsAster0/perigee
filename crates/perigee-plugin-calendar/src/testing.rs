@@ -24,6 +24,7 @@ struct State {
     status: StatusResult,
     answer: RequestResult,
     prompts: usize,
+    asked: usize,
     calendar: Option<FakeCalendar>,
 }
 
@@ -36,6 +37,7 @@ impl Default for FakeCalendarActions {
             status: StatusResult::Granted,
             answer: RequestResult::Granted,
             prompts: 0,
+            asked: 0,
             calendar: None,
         }))
     }
@@ -72,6 +74,11 @@ impl FakeCalendarActions {
         self.state().prompts
     }
 
+    /// How often the plugin looked for access.
+    pub fn asked(&self) -> usize {
+        self.state().asked
+    }
+
     pub fn calendar(&self) -> Option<FakeCalendar> {
         self.state().calendar.clone()
     }
@@ -97,7 +104,9 @@ fn stored(mut event: SyncArgsEvents, time_zone: &str) -> FakeEvent {
 
 impl CalendarActions for FakeCalendarActions {
     fn status(&self) -> Result<StatusResult, ModuleFault> {
-        Ok(self.state().status.clone())
+        let mut state = self.state();
+        state.asked += 1;
+        Ok(state.status.clone())
     }
     fn request(&self) -> Result<RequestResult, ModuleFault> {
         let mut state = self.state();

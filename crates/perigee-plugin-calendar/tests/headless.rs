@@ -204,9 +204,9 @@ fn without_access_changes_are_denied() {
             sync(0, {})"#,
             true,
         );
-        for _ in 0..1000 {
-            engine.settle();
-        }
+        // Only the last loop asks this often, so every refusal came before.
+        let enough = fake.asked() + 20;
+        settle(&mut engine, || fake.asked() >= enough);
         assert_eq!(fake.calendar(), before);
         fake.set_status(StatusResult::Granted);
         settle(&mut engine, || named(&fake, "Classes"));

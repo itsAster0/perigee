@@ -9,6 +9,7 @@ struct State {
     granted: bool,
     settings_exist: bool,
     settings_opened: usize,
+    asked: usize,
     rule: Option<Rule>,
 }
 
@@ -27,6 +28,7 @@ impl Default for FakeDndActions {
             granted: true,
             settings_exist: true,
             settings_opened: 0,
+            asked: 0,
             rule: None,
         }))
     }
@@ -66,6 +68,11 @@ impl FakeDndActions {
         };
         rule.enabled = enabled;
         true
+    }
+
+    /// How often the plugin looked for access.
+    pub fn asked(&self) -> usize {
+        self.state().asked
     }
 
     /// Whether a system screen answers `open_access_settings`.
@@ -133,7 +140,8 @@ fn spans(windows: &[SetRuleArgsWindows]) -> Vec<(i64, i64)> {
 
 impl DndActions for FakeDndActions {
     fn status(&self) -> Result<StatusResult, ModuleFault> {
-        let state = self.state();
+        let mut state = self.state();
+        state.asked += 1;
         Ok(StatusResult {
             supported: state.supported,
             granted: state.granted,
