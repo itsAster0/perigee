@@ -356,7 +356,7 @@ impl Blocks {
             },
             TokenKind::Comparison => true,
             // `x :: Array<T>` can end the statement before.
-            TokenKind::Symbol('>') => before.line == tokens[at].line,
+            TokenKind::Symbol('>') => !ends_type(tokens, at - 1),
             // `...` is a value and `..` needs one.
             TokenKind::Symbol('.') => {
                 !(at >= 3 && tokens[at - 3..at].iter().all(|t| is_sym(t, '.')))
@@ -365,6 +365,89 @@ impl Blocks {
             TokenKind::Text(_) | TokenKind::Other => false,
         }
     }
+}
+
+/// Whether the `>` at `close` ends a type, as in `x :: Array<T>`, and doesn't compare.
+fn ends_type(tokens: &[Token], close: usize) -> bool {
+    let name = |at: usize| matches!(&tokens[at].kind, TokenKind::Ident(word) if !is_keyword(word));
+    let Some(open) = type_arguments_start(tokens, close) else {
+        return false;
+    };
+    // Back over the name, as in `module.Name`.
+    let Some(mut start) = open.checked_sub(1).filter(|&at| name(at)) else {
+        return false;
+    };
+    while start >= 2 && is_sym(&tokens[start - 1], '.') && name(start - 2) {
+        start -= 2;
+    }
+    let Some(before) = start.checked_sub(1) else {
+        return false;
+    };
+    match tokens[before].kind {
+        TokenKind::Symbol(':' | '|' | '&') => true,
+        TokenKind::Symbol('>') => is_arrow(tokens, before),
+        // `type Name = Array<T>`, where the name may have parameters.
+        TokenKind::Symbol('=') => {
+            let named = before.checked_sub(1).and_then(|at| {
+                if is_sym(&tokens[at], '>') {
+                    type_arguments_start(tokens, at)?.checked_sub(1)
+                } else {
+                    Some(at)
+                }
+            });
+            named.is_some_and(|at| at > 0 && name(at) && is_ident(&tokens[at - 1], "type"))
+        }
+        _ => false,
+    }
+}
+
+/// The `<` that the `>` at `close` closes, if only a type can stand between them.
+fn type_arguments_start(tokens: &[Token], close: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for at in (0..=close).rev() {
+        match &tokens[at].kind {
+            TokenKind::Symbol('>') if !is_arrow(tokens, at) => depth += 1,
+            TokenKind::Symbol('<') => depth = depth.checked_sub(1)?,
+            TokenKind::Symbol('+' | '*' | '/' | '%' | '^' | '#' | ';') | TokenKind::Comparison => {
+                return None;
+            }
+            TokenKind::Ident(word) if is_keyword(word) => return None,
+            _ => {}
+        }
+        if depth == 0 {
+            return Some(at);
+        }
+    }
+    None
+}
+
+fn is_arrow(tokens: &[Token], at: usize) -> bool {
+    is_sym(&tokens[at], '>') && at > 0 && is_sym(&tokens[at - 1], '-')
+}
+
+/// Words that a type never holds. `typeof(…)` may hold any expression, but rarely does.
+fn is_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "and"
+            | "break"
+            | "do"
+            | "else"
+            | "elseif"
+            | "end"
+            | "for"
+            | "function"
+            | "if"
+            | "in"
+            | "local"
+            | "not"
+            | "or"
+            | "repeat"
+            | "return"
+            | "then"
+            | "until"
+            | "while"
+    )
 }
 
 /// The index after the `end` of the function whose keyword is at `function`.
@@ -890,6 +973,19 @@ mod tests {
             "local a = 1 + if y then 1 else 2 a, b = 1, 2",
             "local a = ... if y then a, b = 1, 2 end a, b = 1, 2",
             "local a = x :: Array<T>\nif y then a, b = 1, 2 end a, b = 1, 2",
+            "local a = 3 >\nif y then 1 else 2 a, b = 1, 2",
+            "local a = b < c local d = e >\nif y then 1 else 2 a, b = 1, 2",
+            "local a = f(b < c, d >\nif y then 1 else 2) a, b = 1, 2",
+            "a = b < c, d >\nif y then 1 else 2 a, b = 1, 2",
+            "local a = x :: Array<T> if y then a, b = 1, 2 end a, b = 1, 2",
+            "local a = x :: m.Map<string, { Array<() -> T?> }>\nif y then a, b = 1, 2 end a, b = 1, 2",
+            "type A = Array<T>\nif y then a, b = 1, 2 end a, b = 1, 2",
+            "type A<T = B<C>> = Array<T>\nif y then a, b = 1, 2 end a, b = 1, 2",
+            "local a: Array<T> = b < c, d >\nif y then 1 else 2 a, b = 1, 2",
+            "type A<T> = Array<T>\nif y then a, b = 1, 2 end a, b = 1, 2",
+            "local a: Array<T>\nif y then a, b = 1, 2 end a, b = 1, 2",
+            "local a = x :: T | Array<'k'>\nif y then a, b = 1, 2 end a, b = 1, 2",
+            "local function f(): Array<T> if y then a, b = 1, 2 end end a, b = 1, 2",
             "local a = 'x' if y then a, b = 1, 2 end a, b = 1, 2",
             "local function f() a, b = 1, 2 end a, b = 1, 2",
             "g(function() a, b = 1, 2 end, function() end) a, b = 1, 2",
