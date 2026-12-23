@@ -154,6 +154,7 @@ impl Screen {
             clock: Arc::new(clock),
             components: components.clone(),
             scripts: Arc::new([("@perigee/builtins".to_owned(), script)].into()),
+            methods: Arc::default(),
             debug,
         });
         let limits = UiLimits {

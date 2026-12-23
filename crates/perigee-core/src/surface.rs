@@ -237,6 +237,7 @@ impl Surface {
             clock: ports.clock.clone(),
             components: components.clone(),
             scripts: ports.registry.scripts().clone(),
+            methods: ports.registry.handle_methods().clone(),
             debug: ports.debug,
         })?;
         let settings = Settings::first(turns, &ports.observers, &mut *vm);
@@ -418,6 +419,7 @@ impl Surface {
             clock: ports.clock.clone(),
             components: components.clone(),
             scripts: ports.registry.scripts().clone(),
+            methods: ports.registry.handle_methods().clone(),
             debug: ports.debug,
         })?;
         let settings = Settings::first(turns, &ports.observers, &mut *vm);

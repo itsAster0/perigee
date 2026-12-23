@@ -19,6 +19,7 @@
       "id": 2,
       "name": "play",
       "mode": "sync",
+      "receiver": "session",
       "doc": "Starts playback on an attached player session.",
       "args": {
         "session": {
@@ -39,6 +40,7 @@
       "id": 3,
       "name": "seek",
       "mode": "sync",
+      "receiver": "session",
       "doc": "Seeks an attached player session to position_ms.",
       "args": {
         "session": {
@@ -60,6 +62,7 @@
       "id": 4,
       "name": "status",
       "mode": "state",
+      "receiver": "session",
       "doc": "Subscribes to player playback and attachment state.",
       "args": {
         "session": {
@@ -80,6 +83,7 @@
       "id": 5,
       "name": "close",
       "mode": "sync",
+      "receiver": "session",
       "doc": "Closes a player session handle and releases its controller.",
       "args": {
         "session": {

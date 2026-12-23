@@ -81,7 +81,10 @@ export type Host = {
 		module: string,
 		op: number,
 		args: any,
-		timeout_ms: number?
+		timeout_ms: number?,
+		-- For a method: the argument that takes its handle, and the handle.
+		field: string?,
+		handle: any
 	) -> (ModuleOutcome?, string?, string?),
 	read cancel_task: (task: number) -> (),
 	read close_stream: (stream: number) -> (),

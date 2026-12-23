@@ -618,3 +618,49 @@ fn observer_receives_safe_faults_lifecycle_events_and_traces() {
         &[("turn.commit".to_owned(), 420)]
     );
 }
+
+#[test]
+fn handle_methods_come_from_active_modules_and_need_names_that_identify_them() {
+    let build = |spec: ModuleSpec, platform| {
+        let mut plugin = FixturePlugin::new("@acme/cards");
+        plugin.bundle = true;
+        plugin.modules.push(Arc::new(TestModuleFactory { spec }));
+        RegistryBuilder::new(platform)
+            .plugin(Arc::new(plugin))
+            .bundles_from("@test/bundles")
+            .build()
+    };
+    let publish = |op: &str, arg: &str, resource: &str| {
+        let mut spec = sample_spec("@acme/cards", vec![Platform::Android]);
+        spec.ops = vec![
+            ModuleOpSpec::new(1, "open", OpMode::Sync),
+            ModuleOpSpec::new(2, op, OpMode::Async).receiver(arg, resource),
+        ];
+        spec
+    };
+
+    let kind = handle_kind_hash("@acme/cards", "table");
+    let registry = build(publish("sort", "table", "table"), Platform::Android).expect("registry");
+    let methods = registry.handle_methods().of(kind).expect("methods");
+    assert_eq!(methods.keys().collect::<Vec<_>>(), ["sort"]);
+    assert_eq!(methods["sort"].op, OpId(2));
+    assert_eq!(methods["sort"].module, "@acme/cards");
+    let elsewhere = handle_kind_hash("@acme/cards", "row");
+    assert!(registry.handle_methods().of(elsewhere).is_none());
+
+    let absent = build(publish("sort", "table", "table"), Platform::Ios).expect("registry");
+    assert!(absent.handle_methods().of(kind).is_none());
+
+    for (op, arg, resource) in [
+        ("sort", "", "table"),
+        ("sort", "table", ""),
+        ("sort", "table", "a:b"),
+        ("__index", "table", "table"),
+    ] {
+        let refused = build(publish(op, arg, resource), Platform::Android);
+        assert!(
+            matches!(refused, Err(RegistryError::InvalidModule { .. })),
+            "{op} {arg} {resource}"
+        );
+    }
+}

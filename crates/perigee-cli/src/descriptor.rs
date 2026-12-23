@@ -1291,6 +1291,8 @@ struct ModuleOpJson {
     doc: String,
     #[serde(default)]
     example: Option<String>,
+    /// The argument whose handle this is a method of.
+    receiver: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1453,6 +1455,12 @@ pub fn parse_module(text: &str, scope: &str) -> Result<Module> {
         if let Some(timeout_ms) = raw.timeout_ms {
             op_spec = op_spec.timeout_ms(timeout_ms);
         }
+        if let Some(arg) = raw.receiver {
+            let resource = receiver_resource(&json.module, &arg, &args)
+                .map_err(|error| format!("op `{}`: {error}", raw.name))?;
+            check_rust_name(&format!("{prefix}MethodArgs"), &mut rust_names)?;
+            op_spec = op_spec.receiver(arg, resource);
+        }
         op_specs.push(op_spec.clone());
         ops.push(ModuleOp {
             spec: op_spec,
@@ -1481,6 +1489,25 @@ pub fn parse_module(text: &str, scope: &str) -> Result<Module> {
         platforms: json.platforms,
         ops,
     })
+}
+
+/// The kind of handle that a method belongs to. A module publishes methods on its own only.
+fn receiver_resource(module: &str, arg: &str, args: &[ModuleField]) -> Result<String> {
+    let Some(field) = args.iter().find(|field| field.name == arg) else {
+        return Err(format!("receiver `{arg}` isn't one of its arguments"));
+    };
+    let ModuleType::Handle { provider, resource } = &field.kind else {
+        return Err(format!("receiver `{arg}` must be a handle"));
+    };
+    if !field.required {
+        return Err(format!("receiver `{arg}` must be required"));
+    }
+    if provider != module {
+        return Err(format!(
+            "receiver `{arg}` is a handle of {provider}, which alone can add methods to it"
+        ));
+    }
+    Ok(resource.clone())
 }
 
 // Nested type names share the operation's namespace. A field named a_b can

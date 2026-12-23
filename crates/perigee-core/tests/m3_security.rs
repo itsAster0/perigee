@@ -81,6 +81,7 @@ struct CameraTracker {
     grants_changed: GrantChangeLog,
     pending_responders: Arc<Mutex<Vec<(Responder, ExitGuard, CancelFlag)>>>,
     stream_senders: StreamSenderLog,
+    zooms: Arc<AtomicUsize>,
 }
 
 impl CameraTracker {
@@ -143,6 +144,8 @@ impl CameraFactory {
                     ModuleOpSpec::new(4, "capture", OpMode::Async).grant("capture"),
                     // Op 5: ordered frames stream (requires module-level "camera")
                     ModuleOpSpec::new(5, "frames", OpMode::Stream(StreamMode::Ordered)),
+                    // Op 6: a published method. It never checks its handle itself.
+                    ModuleOpSpec::new(6, "zoom", OpMode::Sync).receiver("camera", "session"),
                 ],
                 limits: ModuleLimits::default(),
             },
@@ -200,6 +203,10 @@ impl Module for CameraInstance {
                         Box::new(TrackedStreamControl(cancels))
                     },
                 )))
+            }
+            6 => {
+                self.tracker.zooms.fetch_add(1, Ordering::Relaxed);
+                Ok(Reply::Ready(Value::Null))
             }
             _ => Err(ModuleFault::invalid_argument("unknown op")),
         }
@@ -2091,4 +2098,77 @@ fn handle_prop_replace_reset_subtree_remove_and_resync_repair_manage_leases_clea
     assert_eq!(h.tracker.released_count(h1), 1);
     assert_eq!(h.tracker.released_count(h2), 1);
     assert_eq!(h.engine.handle.handle_stats().live, 0);
+}
+
+#[test]
+fn a_published_method_runs_only_on_a_live_handle_of_its_kind() {
+    let candidate = security_pack("app", &[CAMERA_MODULE, NO_LEASE_MODULE], &["camera"]);
+    let policy = GrantPolicy::deny_all().allow("app", ["camera"]);
+    let mut h = Harness::new(Limits::default(), policy, candidate);
+    let bundle = (h.engine.handle.load_bundle(&BTreeMap::new())).expect("bundle");
+    let request = MountRequest {
+        surface: SurfaceId(1),
+        kind: MountKind::Ui,
+        bundle,
+        env: env(),
+        input: None,
+    };
+    let grants: GrantSet = ["camera"].into_iter().collect();
+    let mount = (h.engine.handle.mount_with_grants(request, grants)).expect("mount");
+    h.engine.settle();
+
+    let tracker = h.tracker.clone();
+    let done = Arc::new(AtomicUsize::new(0));
+    let finished = done.clone();
+    h.driver.run(move |host, _| {
+        let mut call = |module: &str, op, args| match host.call_module(
+            OwnerId(0),
+            module,
+            OpId(op),
+            args,
+            None,
+        ) {
+            Ok(ModuleCallOutcome::Ready(value)) => Ok(value),
+            Ok(other) => panic!("not a ready value: {other:?}"),
+            Err(error) => Err(error.code),
+        };
+        let on = |handle: Value| Value::record([("camera", handle)]);
+        let camera = call(CAMERA_MODULE, 1, Value::Null).expect("camera");
+        let other = call(NO_LEASE_MODULE, 1, Value::Null).expect("other");
+        let Value::Handle(href) = camera else {
+            panic!("a handle");
+        };
+
+        assert_eq!(call(CAMERA_MODULE, 6, on(camera.clone())), Ok(Value::Null));
+        assert_eq!(tracker.zooms.load(Ordering::Relaxed), 1);
+
+        // No refusal below reaches the module, which would count it.
+        let older = HandleRef {
+            generation: href.generation + 1,
+            ..href
+        };
+        let relabelled = HandleRef {
+            kind_hash: handle_kind_hash(NO_LEASE_MODULE, "raw"),
+            ..href
+        };
+        for (args, code) in [
+            (Value::Null, FaultCode::InvalidArgument),
+            (camera.clone(), FaultCode::InvalidArgument),
+            (Value::record([]), FaultCode::InvalidArgument),
+            (on(Value::Number(1.0)), FaultCode::InvalidArgument),
+            (on(other), FaultCode::StaleHandle),
+            (on(Value::Handle(older)), FaultCode::StaleHandle),
+            (on(Value::Handle(relabelled)), FaultCode::StaleHandle),
+        ] {
+            assert_eq!(call(CAMERA_MODULE, 6, args.clone()), Err(code), "{args:?}");
+        }
+        call(CAMERA_MODULE, 3, camera.clone()).expect("close");
+        let closed = call(CAMERA_MODULE, 6, on(camera));
+        assert_eq!(closed, Err(FaultCode::StaleHandle));
+        assert_eq!(tracker.zooms.load(Ordering::Relaxed), 1);
+        finished.fetch_add(1, Ordering::Relaxed);
+    });
+    (h.engine.handle.update_input(mount, Value::Null)).expect("run");
+    h.engine.settle();
+    assert_eq!(done.load(Ordering::Relaxed), 1);
 }

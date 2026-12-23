@@ -11,9 +11,11 @@ use mlua::{
     ChunkMode, Compiler, Error, FromLuaMulti, Function, IntoLuaMulti, Lua, Table, Value, VmState,
 };
 use perigee_sdk::{Interests, Samples};
-use perigee_types::Clock;
 use perigee_types::error::FaultCode;
+use perigee_types::{Clock, HandleMethods};
 
+use crate::loader::Loader;
+use crate::methods::Methods;
 use crate::sampler::Sampler;
 use crate::ui;
 
@@ -441,6 +443,14 @@ impl Sandbox {
         let gate = self.gate();
         self.lua
             .create_function(move |lua, args| gate.serve(|| work(lua, args)))
+    }
+
+    pub fn install_methods(
+        &self,
+        published: Arc<HandleMethods>,
+        loader: Rc<Loader>,
+    ) -> Rc<Methods> {
+        Methods::install(&self.lua, published, loader, self.gate())
     }
 
     /// The globals plus `extra`, frozen. Each module gets its own.

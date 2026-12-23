@@ -472,6 +472,7 @@ fn keyed_for_uses_lis_to_minimize_place_calls() {
             clock: Arc::new(ManualClock::new()),
             components: components.clone(),
             scripts,
+            methods: Arc::default(),
             debug: true,
         })
         .expect("vm");
@@ -1313,6 +1314,7 @@ return table.freeze({
                 clock: Arc::new(ManualClock::new()),
                 components: components.clone(),
                 scripts,
+                methods: Arc::default(),
                 debug: true,
             })
             .expect("vm");
@@ -1648,6 +1650,7 @@ return table.freeze({
             clock: Arc::new(ManualClock::new()),
             components: components.clone(),
             scripts,
+            methods: Arc::default(),
             debug: true,
         })
         .expect("vm");
@@ -1816,6 +1819,7 @@ fn unscoped_computed_subscriptions_do_not_pin_memory_on_long_lived_signal() {
             clock: Arc::new(ManualClock::new()),
             components: components.clone(),
             scripts,
+            methods: Arc::default(),
             debug: false,
         })
         .expect("vm");
@@ -1999,6 +2003,7 @@ fn cross_pack_require_resolves_entry_and_subpaths_and_blocks_escapes() {
             clock: Arc::new(ManualClock::new()),
             components: components.clone(),
             scripts: scripts.clone(),
+            methods: Arc::default(),
             debug: true,
         })
         .expect("vm");
@@ -2078,6 +2083,7 @@ end
             clock: Arc::new(ManualClock::new()),
             components,
             scripts,
+            methods: Arc::default(),
             debug: true,
         })
         .expect("vm2");
@@ -2204,6 +2210,7 @@ end
             clock: Arc::new(ManualClock::new()),
             components,
             scripts,
+            methods: Arc::default(),
             debug: false,
         })
         .expect("vm");
@@ -2246,6 +2253,7 @@ fn env_exposes_reactive_color_scheme_dark_and_app_version_and_cookie12_shape() {
             clock: Arc::new(ManualClock::new()),
             components,
             scripts,
+            methods: Arc::default(),
             debug: true,
         })
         .expect("vm");
@@ -2368,6 +2376,7 @@ end
                 clock: Arc::new(ManualClock::new()),
                 components,
                 scripts,
+                methods: Arc::default(),
                 debug,
             })
             .expect("vm");

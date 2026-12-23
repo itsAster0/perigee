@@ -14,16 +14,21 @@ const OPAQUE_HANDLE_ERROR: &str =
 
 /// Sealed opaque handle exposed to Luau.
 ///
-/// Scripts may store handles, compare them for equality (`==`), and pass them back to allowed
-/// host boundaries, but cannot inspect, index, mutate, iterate, concatenate, or print them.
+/// Scripts may store handles, compare them for equality (`==`), pass them back to allowed host
+/// boundaries, and call the methods that the module behind them published. They cannot inspect,
+/// mutate, iterate, concatenate, or print them, and a name that isn't published fails like any
+/// other look inside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SealedHandle(pub HandleRef);
 
 impl UserData for SealedHandle {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         let opaque = || Err::<LuaValue, _>(mlua::Error::runtime(OPAQUE_HANDLE_ERROR));
-        methods.add_meta_function(MetaMethod::Index, move |_, _: (LuaValue, LuaValue)| {
-            opaque()
+        methods.add_meta_method(MetaMethod::Index, |lua, this, name: LuaValue| {
+            match crate::methods::find(lua, this.0.kind_hash, &name)? {
+                LuaValue::Nil => Err(mlua::Error::runtime(OPAQUE_HANDLE_ERROR)),
+                method => Ok(method),
+            }
         });
         methods.add_meta_function(
             MetaMethod::NewIndex,
@@ -174,6 +179,29 @@ fn read_at(
         LuaValue::Function(_) => return Err("it contains a function"),
         _ => return Err("it contains something that isn't plain data"),
     })
+}
+
+/// Adds the handle that a method was called on to the method's other arguments.
+pub fn with_receiver(args: Value, field: String, handle: &LuaValue) -> Result<Value, String> {
+    let handle = match handle {
+        LuaValue::UserData(handle) => handle.borrow::<SealedHandle>().ok(),
+        _ => None,
+    };
+    let Some(handle) = handle else {
+        return Err("a method is called on its handle, with a colon".to_owned());
+    };
+    let mut fields = match args {
+        Value::Null => Default::default(),
+        Value::Record(fields) => fields,
+        _ => return Err("a method takes its arguments in a table with names".to_owned()),
+    };
+    if fields.contains_key(&field) {
+        return Err(format!(
+            "the method already takes `{field}` from its handle"
+        ));
+    }
+    fields.insert(field, Value::Handle(handle.0));
+    Ok(Value::Record(fields))
 }
 
 /// Decodes common [`PropValue`] kinds directly from a [`LuaValue`] without allocating an

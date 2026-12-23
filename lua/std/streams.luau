@@ -145,12 +145,15 @@ local function subscribe_state(
 	module: string,
 	op: number,
 	args: any,
-	timeout_ms: number?
+	timeout_ms: number?,
+	field: string?,
+	handle: any
 ): StateStream<any>
 	local scope = owner.current("subscribe_state")
 	validate_stream_args(module, op, timeout_ms)
 	local owner_id = owner.host_owner(scope)
-	local outcome, code, message = host.call_module(owner_id, module, op, args, timeout_ms)
+	local outcome, code, message =
+		host.call_module(owner_id, module, op, args, timeout_ms, field, handle)
 	if not outcome then
 		return owner.raise(code or "internal", message or "refused")
 	end
@@ -211,7 +214,9 @@ local function subscribe_ordered<T>(
 	op: number,
 	args: any,
 	on_item: (T) -> (),
-	options: OrderedOptions?
+	options: OrderedOptions?,
+	field: string?,
+	handle: any
 ): OrderedStream
 	local scope = owner.current("subscribe_ordered")
 	if type(on_item) ~= "function" then
@@ -247,7 +252,8 @@ local function subscribe_ordered<T>(
 	validate_stream_args(module, op, timeout_ms)
 
 	local owner_id = owner.host_owner(scope)
-	local outcome, code, message = host.call_module(owner_id, module, op, args, timeout_ms)
+	local outcome, code, message =
+		host.call_module(owner_id, module, op, args, timeout_ms, field, handle)
 	if not outcome then
 		return owner.raise(code or "internal", message or "refused")
 	end

@@ -31,6 +31,7 @@ fn create_luau_vm(debug: bool) -> perigee_luau::LuauVm {
             clock: Arc::new(ManualClock::new()),
             components,
             scripts: Arc::new([("@perigee/builtins".to_owned(), script)].into()),
+            methods: Arc::default(),
             debug,
         })
         .expect("luau vm")

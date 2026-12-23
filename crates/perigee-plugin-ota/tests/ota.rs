@@ -1395,6 +1395,7 @@ fn local_bytecode_cache_precompiles_hydrates_invalidates_corrupt_and_prunes() {
                 "@perigee/builtins".to_owned(),
                 components::SCRIPT.into(),
             )])),
+            methods: Arc::default(),
             debug: false,
         })
         .expect("vm");

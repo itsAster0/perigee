@@ -10,7 +10,9 @@ use perigee_types::schema::{
     ComponentSpec, ComponentTable, Gap, Kind, Measure, Name, Platform, ProviderSpec, Version,
     VersionRange,
 };
-use perigee_types::{ModuleSpec, NativeRequirement, NativeRequirementKind, OpId};
+use perigee_types::{
+    HandleMethods, ModuleSpec, NativeRequirement, NativeRequirementKind, OpId, handle_kind_hash,
+};
 
 use crate::{BundleProvider, ModuleFactory, Observer, SDK_VERSION};
 
@@ -362,6 +364,7 @@ impl RegistryBuilder {
         }
         let components = components(offers.components, self.platform)?;
         let (modules, module_owners) = modules(offers.modules, self.platform)?;
+        let methods = handle_methods(&modules, &module_owners)?;
         let mut scripts = offers.scripts;
         for (plugin, module_name, source) in offers.module_scripts {
             let owned = module_owners
@@ -406,6 +409,7 @@ impl RegistryBuilder {
             catalog,
             selection,
             scripts: Arc::new(scripts),
+            methods: Arc::new(methods),
             bundles: bundles(offers.bundles, self.bundles)?,
         })
     }
@@ -457,6 +461,27 @@ fn validate_module_spec(plugin: &str, spec: &ModuleSpec) -> Result<(), RegistryE
                 reason: "duplicate operation name",
             });
         }
+        if let Some(receiver) = &op.receiver {
+            let named = |name: &str| {
+                name.starts_with(|c: char| c.is_ascii_lowercase())
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            };
+            // A colon separates the module from the resource in what identifies a kind.
+            if !named(&op.name)
+                || !named(&receiver.arg)
+                || receiver.resource.is_empty()
+                || receiver.resource.contains(':')
+                || spec.name.contains(':')
+            {
+                return Err(RegistryError::InvalidModule {
+                    plugin: plugin.to_owned(),
+                    name: spec.name.clone(),
+                    reason: "a handle method needs plain names for itself, its argument and its resource",
+                });
+            }
+        }
     }
     Ok(())
 }
@@ -489,6 +514,30 @@ fn modules(
         }
     }
     Ok((active, active_owners))
+}
+
+/// Two kinds with one hash would share their methods, so that is refused.
+fn handle_methods(
+    modules: &BTreeMap<Name, Arc<dyn ModuleFactory>>,
+    owners: &BTreeMap<Name, String>,
+) -> Result<HandleMethods, RegistryError> {
+    let mut kinds: BTreeMap<u64, (&str, &str)> = BTreeMap::new();
+    for (name, factory) in modules {
+        for receiver in (factory.spec().ops.iter()).filter_map(|op| op.receiver.as_ref()) {
+            let kind = (name.as_ref(), receiver.resource.as_str());
+            let hash = handle_kind_hash(kind.0, kind.1);
+            if *kinds.entry(hash).or_insert(kind) != kind {
+                return Err(RegistryError::InvalidModule {
+                    plugin: owners.get(name).cloned().unwrap_or_default(),
+                    name: name.clone(),
+                    reason: "a handle kind can't be told from another one. Rename the resource",
+                });
+            }
+        }
+    }
+    Ok(HandleMethods::new(
+        modules.values().map(|factory| factory.spec()),
+    ))
 }
 
 fn observers(
@@ -812,6 +861,7 @@ pub struct Registry {
     selection: Option<DesignSelection>,
     bundles: Arc<dyn BundleProvider>,
     scripts: Arc<Scripts>,
+    methods: Arc<HandleMethods>,
 }
 
 impl fmt::Debug for Registry {
@@ -873,6 +923,11 @@ impl Registry {
     /// The Luau modules of every plugin.
     pub fn scripts(&self) -> &Arc<Scripts> {
         &self.scripts
+    }
+
+    /// What the active modules publish on their handles.
+    pub fn handle_methods(&self) -> &Arc<HandleMethods> {
+        &self.methods
     }
 
     /// Full validated catalog of control providers offered by the renderer.

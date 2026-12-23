@@ -14,8 +14,9 @@ use perigee_types::pack::Program;
 use perigee_types::schema::ComponentTable;
 use perigee_types::wire::{Changes, NodeRecord};
 use perigee_types::{
-    ComponentId, EventId, EventSet, Fault, HandleRef, NodeId, OpId, OwnerId, PropId, PropValue,
-    StreamId, StreamMode, TaskId, Value,
+    ComponentId, EventId, EventSet, Fault, HandleMethods, HandleRef, ModuleLimits, ModuleOpSpec,
+    ModuleSpec, NodeId, OpId, OpMode, OwnerId, PropId, PropValue, StreamId, StreamMode, TaskId,
+    Value, Version, handle_kind_hash,
 };
 use perigee_ui::{Tree, Txn, UiFault, UiLimits};
 use perigee_vm::{
@@ -188,6 +189,20 @@ struct Harness {
 
 impl Harness {
     fn new(plugin_scripts: &[(&str, &str)], available: &[&str], responder: CallResponder) -> Self {
+        Self::with_methods(
+            plugin_scripts,
+            available,
+            HandleMethods::default(),
+            responder,
+        )
+    }
+
+    fn with_methods(
+        plugin_scripts: &[(&str, &str)],
+        available: &[&str],
+        methods: HandleMethods,
+        responder: CallResponder,
+    ) -> Self {
         let components = perigee_builtins::components::components();
         let components = Arc::new(ComponentTable::new(components).expect("unique names"));
         let heap = Pool::new(8 << 20).reserve(8 << 20).expect("room");
@@ -208,6 +223,7 @@ impl Harness {
                 clock: Arc::new(ManualClock::new()),
                 components: components.clone(),
                 scripts: Arc::new(scripts),
+                methods: Arc::new(methods),
                 debug: true,
             })
             .expect("vm");
@@ -1944,6 +1960,142 @@ fn sealed_handle_round_trips_through_call_module_while_staying_opaque() {
             ("backup", Value::Handle(h2)),
         ])
     );
+}
+
+fn table_methods() -> HandleMethods {
+    HandleMethods::new([&ModuleSpec {
+        name: "@acme/echo".into(),
+        version: Version::new(1, 0),
+        doc: String::new(),
+        platforms: vec![],
+        grants: vec![],
+        ops: vec![
+            ModuleOpSpec::new(1, "echo", OpMode::Sync),
+            ModuleOpSpec::new(2, "sort", OpMode::Sync).receiver("table", "table"),
+            ModuleOpSpec::new(3, "load", OpMode::Async).receiver("table", "table"),
+            ModuleOpSpec::new(4, "count", OpMode::Stream(StreamMode::State))
+                .receiver("table", "table"),
+            ModuleOpSpec::new(5, "changes", OpMode::Stream(StreamMode::Ordered))
+                .receiver("table", "table"),
+        ],
+        limits: ModuleLimits::default(),
+    }])
+}
+
+#[test]
+fn a_handle_offers_what_its_module_published_and_nothing_else() {
+    let table = HandleRef {
+        slot: 3,
+        generation: 7,
+        kind_hash: handle_kind_hash("@acme/echo", "table"),
+    };
+    let plain = HandleRef {
+        slot: 4,
+        generation: 7,
+        kind_hash: handle_kind_hash("@acme/echo", "row"),
+    };
+    let mut harness = Harness::with_methods(
+        &[("@acme/echo", ECHO_MODULE)],
+        &["@acme/echo"],
+        table_methods(),
+        Box::new(move |_, _, op, args, _| match (op, args) {
+            (OpId(1), Value::Str(kind)) if kind == "table" => {
+                Ok(ModuleCallOutcome::Ready(Value::Handle(table)))
+            }
+            (OpId(1), _) => Ok(ModuleCallOutcome::Ready(Value::Handle(plain))),
+            (OpId(2), args) => Ok(ModuleCallOutcome::Ready(args)),
+            (OpId(3), _) => Ok(ModuleCallOutcome::Pending(TaskId(31))),
+            (OpId(4), _) => Ok(ModuleCallOutcome::Stream {
+                id: StreamId(41),
+                mode: StreamMode::State,
+                initial: Some((1, Value::Number(5.0))),
+            }),
+            (OpId(5), _) => Ok(ModuleCallOutcome::Stream {
+                id: StreamId(51),
+                mode: StreamMode::Ordered,
+                initial: None,
+            }),
+            _ => Err(HostError::new(FaultCode::Unavailable, "unsupported op")),
+        }),
+    );
+
+    harness
+        .mount(
+            &[(
+                "main.luau",
+                r#"local ui = require("@perigee/std")
+                local echo = require("@acme/echo")
+                local function refused(fn, part)
+                    local ok, err = pcall(fn)
+                    assert(not ok, part)
+                    local text = if type(err) == "table" then err.message else tostring(err)
+                    assert(string.find(text, part, 1, true), text)
+                end
+                return function()
+                    local t, row = echo.echo("table"), echo.echo("row")
+
+                    local args = table.freeze({ by = "due" })
+                    local sent = t:sort(args)
+                    assert(sent.by == "due" and sent.table == t)
+                    assert(args.table == nil, "the caller's table is untouched")
+                    assert(t:sort().table == t)
+                    -- Every handle of the kind shares one function, and it takes any of them.
+                    assert(t.sort == echo.echo("table").sort)
+
+                    refused(function() return t.sort({ by = "due" }) end, "with a colon")
+                    refused(function() return t:sort({ table = row }) end, "already takes `table`")
+                    refused(function() return t:sort("due") end, "a table with names")
+
+                    -- What isn't published stays as closed as before.
+                    for _, name in { "slot", "generation", "kind_hash", "echo", "__index", "Sort" } do
+                        refused(function() return t[name] end, "opaque")
+                        refused(function() return row[name] end, "opaque")
+                    end
+                    refused(function() return row:sort() end, "opaque")
+                    refused(function() return t[1] end, "opaque")
+                    refused(function() t.sort = print end, "opaque")
+                    refused(function() for _ in t do end end, "opaque")
+                    refused(function() return tostring(t) end, "opaque")
+                    refused(function() return #t end, "opaque")
+                    assert(getmetatable(t) == false)
+                    refused(function() return require("@perigee/methods") end, "private")
+
+                    ui.spawn(function() ui.await(t:load({ page = 2 })) end)
+                    local count = t:count()
+                    t:changes(function() end)
+                    t:changes({ since = 4 }, function() end, {})
+                    return ui.Text({ text = function() return `count {count.value()}` end })
+                end"#,
+            )],
+            &["@acme/echo"],
+        )
+        .unwrap_or_else(|fault| panic!("{}", fault.diagnostic.message()));
+
+    assert_eq!(harness.texts(), ["count 5"]);
+    let on = |more: &[(&'static str, Value)]| {
+        let handle = [("table", Value::Handle(table))];
+        Value::Record(
+            (handle.iter().chain(more))
+                .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                .collect(),
+        )
+    };
+    let calls: Vec<_> = (harness.state.calls.iter())
+        .filter(|call| call.op != OpId(1))
+        .map(|call| (call.module.as_str(), call.op.0, call.args.clone()))
+        .collect();
+    let module = "@acme/echo";
+    assert_eq!(calls.len(), 6);
+    for expected in [
+        (module, 2, on(&[("by", Value::Str("due".into()))])),
+        (module, 2, on(&[])),
+        (module, 3, on(&[("page", Value::Number(2.0))])),
+        (module, 4, on(&[])),
+        (module, 5, on(&[])),
+        (module, 5, on(&[("since", Value::Number(4.0))])),
+    ] {
+        assert!(calls.contains(&expected), "{expected:?} in {calls:?}");
+    }
 }
 
 const CAMERA_MODULE: &str = r#"--!strict

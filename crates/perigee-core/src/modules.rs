@@ -9,7 +9,7 @@ use perigee_sdk::{Call, CancelFlag, ContextScope, Module, Origin, Registry, Repl
 use perigee_types::error::{FaultCode, Phase, safe_panic_message};
 use perigee_types::{
     AttachmentId, GrantEpoch, HandleRef, LeaseId, ModuleLimits, NodeId, OpId, OpMode, OwnerId,
-    SessionGen, Value, ValueError,
+    Receiver, SessionGen, Value, ValueError,
 };
 use perigee_vm::HostError;
 
@@ -312,6 +312,34 @@ impl ModuleHost {
         Err(HostError::new(FaultCode::Denied, message))
     }
 
+    /// A published operation only ever runs on a live handle of the kind it was published on.
+    fn check_receiver(
+        &self,
+        module: &str,
+        receiver: &Receiver,
+        args: &Value,
+        handles: &HandleTable,
+    ) -> Result<(), HostError> {
+        let given = match args {
+            Value::Record(fields) => fields.get(&receiver.arg),
+            _ => None,
+        };
+        let Some(Value::Handle(handle)) = given else {
+            return Err(HostError::new(
+                FaultCode::InvalidArgument,
+                format!("`{}` must be a handle", receiver.arg),
+            ));
+        };
+        let grants = &self.scope.grants;
+        match handles.verify(module, *handle, &receiver.resource, grants) {
+            Ok(_) => Ok(()),
+            Err(fault) => {
+                let (safe, _) = perigee_types::Fault::from_module(fault, Phase::Task);
+                Err(HostError::new(safe.code, safe.safe_message()))
+            }
+        }
+    }
+
     /// Updates the context's session generation and notifies all opened module instances.
     pub fn on_session_change(&mut self, session: SessionGen) {
         self.scope.session = session;
@@ -413,6 +441,9 @@ impl ModuleHost {
         // Validate arguments before opening or invoking the module (handles allowed in args).
         if let Err(err) = limits.arg_value_limits().check(&args) {
             return Err(value_error_to_host(err, "module arguments"));
+        }
+        if let Some(receiver) = &op_spec.receiver {
+            self.check_receiver(module_name, receiver, &args, handles)?;
         }
         let arg_bytes = weight(&args);
         let effective_timeout = timeout_ms.unwrap_or_else(|| spec.effective_timeout_ms(op_spec));

@@ -400,8 +400,9 @@ pub enum Reply {
   Retire delivery tokens before cancellation. Recheck liveness and permissions before entering
   Luau for each update. Release stale results without touching the VM. Workers never retain VM references or call Lua directly.
 - **Handles** are opaque tokens bound to pack, mount, owner, provider, type, slot and generation. Only
-  the providing module can resolve one, and every use checks liveness. Lua can't index, concatenate,
-  serialize or print one. A secrets module offers purpose-specific operations, never a generic
+  the providing module can resolve one, and every use checks liveness. Lua can't look inside,
+  concatenate, serialize or print one. It can call the
+  [methods that the module published](#handle-methods). A secrets module offers purpose-specific operations, never a generic
   "reveal".
 - **Grants:** what a pack may use is the intersection of its manifest's requests, the app's policy for
   that pack, the user's grants and platform availability. Deny by default, including in debug.
@@ -466,6 +467,30 @@ the same provider and resource kind. Include both in binding fingerprints.
 - On close, owner disposal (including child scopes), mount teardown or applicable grant or
   session revocation, retire the handle and leases, invalidate bound props, cancel associated
   work and release the controller once. Reject late deliveries and account for work until exit.
+
+#### Handle methods
+
+A module can publish an operation as a method of its own handles. The descriptor names the
+argument that takes the handle:
+
+```json
+{ "id": 3, "name": "seek", "mode": "sync", "receiver": "session",
+  "args": { "session": { "type": "handle", "provider": "@example/player", "resource": "session" },
+            "position_ms": "int" } }
+```
+
+`session:seek({ position_ms = 5 })` is then the same call as
+`player.seek({ session = session, position_ms = 5 })`. An ordered subscription takes its consumer
+after the arguments, or first if there are none. `perigee generate` writes the types.
+
+- The registry collects methods from the active modules before any script runs. Scripts can't add,
+  replace or list them. A module can't publish on another module's handles.
+- Every other name fails as it does on a handle without methods.
+- A method takes the ordinary call path with its declaration, grant and limit checks. For an
+  operation with a receiver, the engine also verifies the handle before the module sees the call,
+  in both forms. An operation that must accept a closed handle can't have a receiver.
+- Whoever holds a handle can call its methods without importing the module. The pack must still
+  declare the module and hold its grants.
 
 ### 2. Native components
 

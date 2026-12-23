@@ -832,6 +832,105 @@ end
     );
 }
 
+/// The plugin publishes its methods with `receiver` in its descriptor and nothing else.
+#[test]
+fn published_methods_follow_the_rules_of_the_calls_behind_them() {
+    let policy = GrantPolicy::deny_all().allow("method-pack", ["player.control"]);
+    let mut h = Harness::new(policy, Some(default_renderer()));
+    let src = r#"--!strict
+local ui = require("@perigee/std")
+local chips = require("@example/chips")
+local player = require("@example/player")
+
+return function()
+    local session = player.open()
+    local status = session:status()
+    local note, set_note = ui.signal("open")
+
+    local function try(name: string, fn: () -> any): () -> ()
+        return function()
+            local ok, result: any = pcall(fn)
+            local fault = if type(result) == "table" then result.code else "opaque"
+            set_note(`{name}={if ok then "ok" else fault}`)
+        end
+    end
+
+    return ui.View({
+        chips.PlayerView({ controller = session, label = "MethodView" }),
+        ui.Button({ label = "Seek", on_press = try("seek", function()
+            assert(session:seek({ position_ms = 40 }).position_ms == 40)
+            assert(session:play().command_count == 2)
+            return player.seek({ session = session, position_ms = 90 })
+        end) }),
+        ui.Button({ label = "Negative", on_press = try("negative", function()
+            return session:seek({ position_ms = -1 })
+        end) }),
+        ui.Button({ label = "Unknown", on_press = try("unknown", function()
+            return (session :: any):rewind()
+        end) }),
+        ui.Button({ label = "Unpublished", on_press = try("unpublished", function()
+            return (session :: any).open
+        end) }),
+        ui.Button({ label = "Close", on_press = try("close", function()
+            return session:close()
+        end) }),
+        ui.Text({ text = note }),
+        ui.Text({
+            text = function()
+                local now = status.value()
+                return if now then `at={now.position_ms}` else "at=none"
+            end,
+        }),
+    })
+end
+"#;
+    let bundle = h.load(make_bundle(
+        "method-pack",
+        &[("main.luau", src)],
+        &[("@example/player", "0.1..1.0")],
+        &["player.control"],
+    ));
+    let mount = |h: &mut Harness, surface| {
+        h.mount_attached(
+            &bundle,
+            surface,
+            SessionGen(1),
+            GrantSet::from_iter(["player.control"]),
+        )
+    };
+    let press = |h: &mut Harness, client: &mut Client, label: &str, expected: &str| {
+        client.press(label);
+        for _ in 0..4 {
+            h.engine.settle();
+            client.publish();
+        }
+        let texts = client.texts();
+        assert!(texts.iter().any(|text| text == expected), "{texts:?}");
+    };
+
+    let mut client = mount(&mut h, 1);
+    press(&mut h, &mut client, "Seek", "seek=ok");
+    let state = h.player_state.latest().expect("a session");
+    assert_eq!((state.position_ms, state.command_count), (90, 3));
+    assert!(client.texts().iter().any(|text| text == "at=90"));
+    press(&mut h, &mut client, "Negative", "negative=invalid_argument");
+    press(&mut h, &mut client, "Unknown", "unknown=opaque");
+    press(&mut h, &mut client, "Unpublished", "unpublished=opaque");
+    press(&mut h, &mut client, "Close", "close=ok");
+    press(&mut h, &mut client, "Seek", "seek=stale_handle");
+    let state = h.player_state.latest().expect("a session");
+    assert_eq!((state.command_count, state.released_count), (3, 1));
+
+    // A method needs the same grant as the call.
+    let mut client = mount(&mut h, 2);
+    (h.engine.handle.revoke_grant("player.control")).expect("revoke");
+    h.engine.settle();
+    client.publish();
+    press(&mut h, &mut client, "Seek", "seek=denied");
+    let state = h.player_state.latest().expect("a session");
+    assert_eq!((state.command_count, state.released_count), (0, 1));
+}
+
 // ---------------------------------------------------------------------------
 // 3. Controller binding, rotation, and snapshot never replays commands
 // ---------------------------------------------------------------------------

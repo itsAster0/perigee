@@ -1,11 +1,11 @@
 //! Data describing modules, native host requirements and host-originated events.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::ids::OpId;
 use crate::schema::{Name, Platform};
-use crate::value::{Value, ValueLimits};
+use crate::value::{Value, ValueLimits, handle_kind_hash};
 use crate::version::Version;
 
 /// Delivery semantics of an owner-bound subscription.
@@ -126,6 +126,17 @@ impl Default for ModuleLimits {
     }
 }
 
+/// Publishes an operation as a method of the handles that its module registers.
+///
+/// It names no provider: a module only ever adds methods to its own handles.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Receiver {
+    /// The argument that takes the handle.
+    pub arg: String,
+    /// The kind of handle, as the module registers it.
+    pub resource: String,
+}
+
 /// Static descriptor of one operation offered by a module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleOpSpec {
@@ -135,6 +146,9 @@ pub struct ModuleOpSpec {
     pub doc: String,
     pub grants: Vec<String>,
     pub timeout_ms: Option<u64>,
+    /// Scripts may also call it as `handle:name(args)`. The engine then verifies the handle
+    /// before the module sees the call, whichever way it was made.
+    pub receiver: Option<Receiver>,
 }
 
 impl ModuleOpSpec {
@@ -146,6 +160,7 @@ impl ModuleOpSpec {
             doc: String::new(),
             grants: Vec::new(),
             timeout_ms: None,
+            receiver: None,
         }
     }
 
@@ -161,6 +176,15 @@ impl ModuleOpSpec {
 
     pub fn timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.timeout_ms = Some(timeout_ms);
+        self
+    }
+
+    /// Makes it a method of the module's `resource` handles, which `arg` takes.
+    pub fn receiver(mut self, arg: impl Into<String>, resource: impl Into<String>) -> Self {
+        self.receiver = Some(Receiver {
+            arg: arg.into(),
+            resource: resource.into(),
+        });
         self
     }
 }
@@ -205,6 +229,53 @@ impl ModuleSpec {
             .chain(op.grants.iter())
             .map(String::as_str)
             .filter(move |grant| seen.insert(*grant))
+    }
+}
+
+/// One operation that scripts can call on a handle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandleMethod {
+    pub module: Name,
+    pub op: OpId,
+    pub mode: OpMode,
+    /// The argument that takes the handle.
+    pub arg: String,
+}
+
+/// What modules publish on their handles, by [`handle_kind_hash`] and then by name. Scripts can
+/// read it only through a handle, and nothing can add to it later.
+///
+/// [`handle_kind_hash`]: crate::handle_kind_hash
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HandleMethods(BTreeMap<u64, BTreeMap<String, HandleMethod>>);
+
+impl HandleMethods {
+    pub fn new<'a>(modules: impl IntoIterator<Item = &'a ModuleSpec>) -> Self {
+        let mut kinds: BTreeMap<u64, BTreeMap<String, HandleMethod>> = BTreeMap::new();
+        for module in modules {
+            for op in &module.ops {
+                let Some(receiver) = &op.receiver else {
+                    continue;
+                };
+                let kind = handle_kind_hash(&module.name, &receiver.resource);
+                let method = HandleMethod {
+                    module: module.name.clone(),
+                    op: op.id,
+                    mode: op.mode,
+                    arg: receiver.arg.clone(),
+                };
+                kinds
+                    .entry(kind)
+                    .or_default()
+                    .insert(op.name.clone(), method);
+            }
+        }
+        Self(kinds)
+    }
+
+    /// The methods of one kind of handle, or nothing if its module publishes none.
+    pub fn of(&self, kind_hash: u64) -> Option<&BTreeMap<String, HandleMethod>> {
+        self.0.get(&kind_hash)
     }
 }
 

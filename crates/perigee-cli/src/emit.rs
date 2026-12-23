@@ -1939,6 +1939,14 @@ fn rust_module(out: &mut String, module: &Module) {
         if let Some(timeout_ms) = op.spec.timeout_ms {
             write!(expr, ".timeout_ms({timeout_ms})").expect("write to a string");
         }
+        if let Some(receiver) = &op.spec.receiver {
+            write!(
+                expr,
+                ".receiver({:?}, {:?})",
+                receiver.arg, receiver.resource
+            )
+            .expect("write to a string");
+        }
         line!(out, "                {expr},");
     }
     line!(out, "            ],");
@@ -2136,23 +2144,18 @@ pub fn luau_module(module: &Module) -> String {
     out += "export type StateStream<T> = std.StateStream<T>\n";
     out += "export type OrderedOptions = std.OrderedOptions\n";
     out += "export type OrderedStream = std.OrderedStream\n";
-    emit_luau_handle_aliases(&mut out, &aliases);
+    let accepted = emit_luau_module_handles(&mut out, module, &aliases);
 
     for op in &module.ops {
         let op_pascal = pascal(&op.spec.name);
         if !op.args.is_empty() {
             line!(out, "\nexport type {op_pascal}Args = {{");
-            for field in &op.args {
-                if !field.doc.is_empty() {
-                    luau_doc(&mut out, "\t", &field.doc);
-                }
-                luau_field(
-                    &mut out,
-                    &field.name,
-                    &luau_module_type(&field.kind, &aliases),
-                    !field.required && !matches!(field.kind, ModuleType::Optional(_)),
-                );
-            }
+            emit_luau_args(&mut out, op.args.iter(), &aliases, &accepted);
+            line!(out, "}}");
+        }
+        if op.spec.receiver.is_some() && method_args(op).next().is_some() {
+            line!(out, "\nexport type {op_pascal}MethodArgs = {{");
+            emit_luau_args(&mut out, method_args(op), &aliases, &accepted);
             line!(out, "}}");
         }
         let result_type = op
@@ -2258,6 +2261,89 @@ pub fn luau_module(module: &Module) -> String {
     out
 }
 
+/// The handle types of a module. A kind with methods gets a second type without them, for
+/// arguments: a component or another module hands out the same handle and doesn't know them.
+/// Returns what arguments accept.
+fn emit_luau_module_handles(
+    out: &mut String,
+    module: &Module,
+    aliases: &BTreeMap<(String, String), String>,
+) -> BTreeMap<(String, String), String> {
+    let mut accepted = aliases.clone();
+    let mut plain = BTreeMap::new();
+    let mut rich = Vec::new();
+    for (kind, alias) in aliases {
+        let methods: Vec<_> = (module.ops.iter())
+            .filter(|op| {
+                kind.0 == *module.spec.name
+                    && (op.spec.receiver.as_ref())
+                        .is_some_and(|receiver| receiver.resource == kind.1)
+            })
+            .collect();
+        if methods.is_empty() {
+            plain.insert(kind.clone(), alias.clone());
+            continue;
+        }
+        let mut name = format!("{alias}_ref");
+        while aliases.values().any(|other| *other == name) {
+            name.push('_');
+        }
+        plain.insert(kind.clone(), name.clone());
+        accepted.insert(kind.clone(), name);
+        rich.push((kind, alias, methods));
+    }
+    emit_luau_handle_aliases(out, &plain);
+    for ((provider, resource), alias, methods) in rich {
+        let brand = format!("{provider}:{resource}");
+        line!(out, "\nexport type {alias} = {{");
+        line!(out, "\tread __perigee_handle_kind: {brand:?},");
+        for op in methods {
+            if !op.spec.doc.is_empty() {
+                luau_doc(out, "\t", &op.spec.doc);
+            }
+            line!(
+                out,
+                "\tread {}: {},",
+                op.spec.name,
+                luau_method_signature(op, alias)
+            );
+        }
+        line!(out, "}}");
+    }
+    accepted
+}
+
+/// What a method takes besides its handle.
+fn method_args(op: &ModuleOp) -> impl Iterator<Item = &ModuleField> {
+    let receiver = op.spec.receiver.as_ref();
+    (op.args.iter()).filter(move |field| receiver.is_none_or(|it| it.arg != field.name))
+}
+
+fn emit_luau_args<'a>(
+    out: &mut String,
+    fields: impl Iterator<Item = &'a ModuleField>,
+    aliases: &BTreeMap<(String, String), String>,
+    accepted: &BTreeMap<(String, String), String>,
+) {
+    for field in fields {
+        if !field.doc.is_empty() {
+            luau_doc(out, "\t", &field.doc);
+        }
+        // Luau compares the items of a list or map exactly, so those keep the type that results
+        // have.
+        let names = match field.kind {
+            ModuleType::List(_) | ModuleType::Map(_) => aliases,
+            _ => accepted,
+        };
+        luau_field(
+            out,
+            &field.name,
+            &luau_module_type(&field.kind, names),
+            !field.required && !matches!(field.kind, ModuleType::Optional(_)),
+        );
+    }
+}
+
 fn luau_args_param(op: &ModuleOp) -> Option<String> {
     if op.args.is_empty() {
         return None;
@@ -2272,25 +2358,47 @@ fn luau_args_param(op: &ModuleOp) -> Option<String> {
 }
 
 fn luau_op_signature(op: &ModuleOp) -> String {
+    luau_signature(op, luau_args_param(op))
+}
+
+fn luau_method_signature(op: &ModuleOp, handle: &str) -> String {
+    let mut params = format!("self: {handle}");
+    let mut required = method_args(op).map(|field| field.required).peekable();
+    if required.peek().is_some() {
+        let optional = if required.any(|required| required) {
+            ""
+        } else {
+            "?"
+        };
+        write!(
+            params,
+            ", args: {}MethodArgs{optional}",
+            pascal(&op.spec.name)
+        )
+        .expect("write to a string");
+    }
+    luau_signature(op, Some(params))
+}
+
+fn luau_signature(op: &ModuleOp, params: Option<String>) -> String {
     let op_pascal = pascal(&op.spec.name);
-    let args_param = luau_args_param(op);
     match op.spec.mode {
         OpMode::Sync => {
-            let params = args_param.unwrap_or_default();
+            let params = params.unwrap_or_default();
             format!("({params}) -> {op_pascal}Result")
         }
         OpMode::Async => {
-            let params = args_param.unwrap_or_default();
+            let params = params.unwrap_or_default();
             format!("({params}) -> Pending<{op_pascal}Result>")
         }
         OpMode::Stream(StreamMode::State) => {
-            let params = args_param.unwrap_or_default();
+            let params = params.unwrap_or_default();
             format!("({params}) -> StateStream<{op_pascal}Result>")
         }
         OpMode::Stream(StreamMode::Ordered) => {
             let tail =
                 format!("on_item: (item: {op_pascal}Result) -> (), options: OrderedOptions?");
-            let params = match args_param {
+            let params = match params {
                 Some(args) => format!("{args}, {tail}"),
                 None => tail,
             };

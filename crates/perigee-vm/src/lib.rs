@@ -13,8 +13,8 @@ use perigee_types::error::{Diagnostic, FaultCode, Phase};
 use perigee_types::pack::Program;
 use perigee_types::schema::{ComponentTable, Platform};
 use perigee_types::{
-    Clock, ComponentId, Env, EventId, EventSet, Fault, NodeId, OpId, OwnerId, PropId, PropValue,
-    StreamId, StreamMode, TaskId, Value, ValueLimits,
+    Clock, ComponentId, Env, EventId, EventSet, Fault, HandleMethods, NodeId, OpId, OwnerId,
+    PropId, PropValue, StreamId, StreamMode, TaskId, Value, ValueLimits,
 };
 
 /// Crosses to the engine thread, where it creates VMs that never leave it.
@@ -40,6 +40,8 @@ pub struct VmConfig {
     pub clock: Arc<dyn Clock>,
     pub components: Arc<ComponentTable>,
     pub scripts: Arc<Scripts>,
+    /// What scripts can call on handles.
+    pub methods: Arc<HandleMethods>,
     /// Extra checks that help an author and cost time.
     pub debug: bool,
 }

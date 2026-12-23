@@ -9,31 +9,47 @@ export type StateStream<T> = std.StateStream<T>
 export type OrderedOptions = std.OrderedOptions
 export type OrderedStream = std.OrderedStream
 
-export type Handle_example_player_session = { read __perigee_handle_kind: "@example/player:session" }
+export type Handle_example_player_session_ref = { read __perigee_handle_kind: "@example/player:session" }
+
+export type Handle_example_player_session = {
+	read __perigee_handle_kind: "@example/player:session",
+	-- Starts playback on an attached player session.
+	read play: (self: Handle_example_player_session) -> PlayResult,
+	-- Seeks an attached player session to position_ms.
+	read seek: (self: Handle_example_player_session, args: SeekMethodArgs) -> SeekResult,
+	-- Subscribes to player playback and attachment state.
+	read status: (self: Handle_example_player_session) -> StateStream<StatusResult>,
+	-- Closes a player session handle and releases its controller.
+	read close: (self: Handle_example_player_session) -> CloseResult,
+}
 
 export type OpenResult = Handle_example_player_session
 
 export type PlayArgs = {
-	read session: Handle_example_player_session,
+	read session: Handle_example_player_session_ref,
 }
 
 export type PlayResult = { read command_count: number, read playing: boolean, read position_ms: number }
 
 export type SeekArgs = {
 	read position_ms: number,
-	read session: Handle_example_player_session,
+	read session: Handle_example_player_session_ref,
+}
+
+export type SeekMethodArgs = {
+	read position_ms: number,
 }
 
 export type SeekResult = { read command_count: number, read playing: boolean, read position_ms: number }
 
 export type StatusArgs = {
-	read session: Handle_example_player_session,
+	read session: Handle_example_player_session_ref,
 }
 
 export type StatusResult = { read attached: boolean, read playing: boolean, read position_ms: number }
 
 export type CloseArgs = {
-	read session: Handle_example_player_session,
+	read session: Handle_example_player_session_ref,
 }
 
 export type CloseResult = boolean

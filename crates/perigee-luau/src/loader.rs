@@ -42,6 +42,7 @@ pub const RUNTIME: &[RuntimeModule] = runtime! {
     false "init"
     false "inspect"
     false "list"
+    false "methods"
     false "nav"
     false "nodes"
     false "owner"
@@ -55,6 +56,7 @@ pub const RUNTIME: &[RuntimeModule] = runtime! {
 };
 const INIT: &str = "@perigee/init";
 const INSPECT: &str = "@perigee/inspect";
+const METHODS: &str = "@perigee/methods";
 /// It gets the functions that Rust provides.
 const UI: &str = "@perigee/ui";
 
@@ -191,6 +193,14 @@ impl Loader {
         init.as_table()
             .cloned()
             .ok_or_else(|| Error::runtime("init returned no table"))
+    }
+
+    /// What makes the functions behind the methods of handles.
+    pub fn handle_methods(self: &Rc<Self>, lua: &Lua) -> mlua::Result<Function> {
+        let make = self.load(lua, Module::Runtime(METHODS.to_owned()))?;
+        make.as_function()
+            .cloned()
+            .ok_or_else(|| Error::runtime("methods returned no function"))
     }
 
     /// Runs the entry module, which must return the function that builds the screen.

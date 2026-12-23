@@ -17,5 +17,9 @@ perigee-luau = { path = "../../crates/perigee-luau" }
 perigee-pack = { path = "../../crates/perigee-pack" }
 perigee-test = { path = "../../crates/perigee-test" }
 
+[[bench]]
+name = "handle_methods"
+harness = false
+
 [patch.crates-io]
 luau0-src = { path = "../../vendor/luau0-src" }

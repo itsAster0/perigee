@@ -495,10 +495,10 @@ pub mod player {
             grants: vec!["player.control".into()],
             ops: vec![
                 ModuleOpSpec::new(1, "open", OpMode::Sync).doc("Opens a new sealed player session handle bound to the caller's reactive owner."),
-                ModuleOpSpec::new(2, "play", OpMode::Sync).doc("Starts playback on an attached player session."),
-                ModuleOpSpec::new(3, "seek", OpMode::Sync).doc("Seeks an attached player session to position_ms."),
-                ModuleOpSpec::new(4, "status", OpMode::Stream(StreamMode::State)).doc("Subscribes to player playback and attachment state."),
-                ModuleOpSpec::new(5, "close", OpMode::Sync).doc("Closes a player session handle and releases its controller."),
+                ModuleOpSpec::new(2, "play", OpMode::Sync).doc("Starts playback on an attached player session.").receiver("session", "session"),
+                ModuleOpSpec::new(3, "seek", OpMode::Sync).doc("Seeks an attached player session to position_ms.").receiver("session", "session"),
+                ModuleOpSpec::new(4, "status", OpMode::Stream(StreamMode::State)).doc("Subscribes to player playback and attachment state.").receiver("session", "session"),
+                ModuleOpSpec::new(5, "close", OpMode::Sync).doc("Closes a player session handle and releases its controller.").receiver("session", "session"),
             ],
             limits: ModuleLimits {
                 max_arg_bytes: 65536,

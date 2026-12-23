@@ -57,6 +57,7 @@ impl Setup {
             clock: self.clock.clone(),
             components: components(),
             scripts: Arc::new(self.scripts.clone()),
+            methods: Arc::default(),
             debug: true,
         })
     }
@@ -368,6 +369,7 @@ fn the_factory_works_on_another_thread() {
                     clock: Arc::new(Watched(ManualClock::new(), thread::current().id())),
                     components: components(),
                     scripts: Arc::new(Setup::default().scripts),
+                    methods: Arc::default(),
                     debug: false,
                 });
                 let Ok(mut vm) = made else {
@@ -500,6 +502,7 @@ return table.freeze({
             clock: setup.clock.clone(),
             components: table,
             scripts: Arc::new(setup.scripts.clone()),
+            methods: Arc::default(),
             debug: true,
         })
         .expect("vm");

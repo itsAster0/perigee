@@ -4,6 +4,7 @@
 
 mod convert;
 mod loader;
+mod methods;
 mod sampler;
 mod sandbox;
 mod ui;
@@ -58,6 +59,7 @@ pub fn prepare_program_bytecode(program: &mut Program) -> usize {
 }
 
 use loader::Loader;
+use methods::Methods;
 use sandbox::{Sandbox, Stop};
 
 /// What packs can rely on from `@perigee/std`.
@@ -123,6 +125,7 @@ impl LuauFactory {
                 Ok((loader, init, functions))
             })
             .map_err(refuse)?;
+        let methods = sandbox.install_methods(config.methods, loader.clone());
         Ok(LuauVm {
             init,
             functions,
@@ -132,6 +135,7 @@ impl LuauFactory {
             first_turn_ms,
             first_turn_elapsed_ms,
             loader,
+            _methods: methods,
             sandbox,
             state: State::New,
             _heap: config.heap,
@@ -166,6 +170,8 @@ pub struct LuauVm {
     first_turn_ms: u64,
     first_turn_elapsed_ms: u64,
     loader: Rc<Loader>,
+    /// Handles only point at it. It goes before the VM that its functions belong to.
+    _methods: Rc<Methods>,
     sandbox: Rc<Sandbox>,
     state: State,
     /// The last field, because fields drop in order and the heap has to go first.
@@ -473,6 +479,7 @@ mod tests {
                 clock: Arc::new(ManualClock::new()),
                 components,
                 scripts,
+                methods: Arc::default(),
                 debug,
             })
             .expect("vm")
@@ -796,6 +803,7 @@ mod tests {
                 clock: Arc::new(ManualClock::new()),
                 components: components.clone(),
                 scripts: scripts.clone(),
+                methods: Arc::default(),
                 debug: false,
             })
             .expect("vm");
@@ -827,6 +835,7 @@ mod tests {
                 clock: Arc::new(ManualClock::new()),
                 components,
                 scripts,
+                methods: Arc::default(),
                 debug: false,
             })
             .expect("vm2");

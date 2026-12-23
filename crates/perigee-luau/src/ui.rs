@@ -67,7 +67,7 @@ t.has_module = function(name) return slot[1](11, name) end
 t._is_host_module = function(name) return slot[1](12, name) end
 t.has_grant = function(grant) return slot[1](13, grant) end
 t._check_module_access = function(name) return slot[1](14, name) end
-t.call_module = function(owner, module, op, args, timeout_ms) return slot[1](15, owner, module, op, args, timeout_ms) end
+t.call_module = function(owner, module, op, args, timeout_ms, field, handle) return slot[1](15, owner, module, op, args, timeout_ms, field, handle) end
 t.cancel_task = function(task) return slot[1](16, task) end
 t.close_stream = function(stream) return slot[1](17, stream) end
 t.request_stream_snapshot = function(stream) return slot[1](18, stream) end
@@ -468,6 +468,8 @@ fn dispatch_host(
             let op = next_arg::<u16>(lua, &mut args)?;
             let call_args = args.pop_front().unwrap_or(LuaValue::Nil);
             let timeout_ms = next_arg::<Option<u64>>(lua, &mut args)?;
+            let field = next_arg::<Option<String>>(lua, &mut args)?;
+            let handle = args.pop_front().unwrap_or(LuaValue::Nil);
             if !declared.borrow().contains(&module) {
                 return (
                     None::<Table>,
@@ -477,7 +479,13 @@ fn dispatch_host(
                     .into_lua_multi(lua);
             }
             let arg_limits = host.borrow().module_arg_limits(&module);
-            let call_args = match convert::read_with_handles(&call_args, arg_limits, true) {
+            let read = convert::read_with_handles(&call_args, arg_limits, true)
+                .map_err(str::to_owned)
+                .and_then(|value| match field {
+                    Some(field) => convert::with_receiver(value, field, &handle),
+                    None => Ok(value),
+                });
+            let call_args = match read {
                 Ok(value) => value,
                 Err(why) => {
                     return (

@@ -244,11 +244,19 @@ local function has_component(name: string): boolean
 	return host.has_component(name)
 end
 
-local function call_sync(module: string, op: number, args: any, timeout_ms: number?): any
+-- `field` and `handle` are for methods. See `ui.luau`.
+local function call_sync(
+	module: string,
+	op: number,
+	args: any,
+	timeout_ms: number?,
+	field: string?,
+	handle: any
+): any
 	local scope = owner.sync_scope("call_sync")
 	validate_call_args(module, op, timeout_ms)
 	local outcome, code, message =
-		host.call_module(owner.host_owner(scope), module, op, args, timeout_ms)
+		host.call_module(owner.host_owner(scope), module, op, args, timeout_ms, field, handle)
 	if not outcome then
 		return owner.raise(code or "internal", message or "refused")
 	end
@@ -259,11 +267,19 @@ local function call_sync(module: string, op: number, args: any, timeout_ms: numb
 	return outcome.value
 end
 
-local function call_async(module: string, op: number, args: any, timeout_ms: number?): Pending<any>
+local function call_async(
+	module: string,
+	op: number,
+	args: any,
+	timeout_ms: number?,
+	field: string?,
+	receiver: any
+): Pending<any>
 	local scope = owner.task_scope("call_async")
 	validate_call_args(module, op, timeout_ms)
 	local owner_id = owner.host_owner(scope)
-	local outcome, code, message = host.call_module(owner_id, module, op, args, timeout_ms)
+	local outcome, code, message =
+		host.call_module(owner_id, module, op, args, timeout_ms, field, receiver)
 	if not outcome then
 		return owner.raise(code or "internal", message or "refused")
 	end

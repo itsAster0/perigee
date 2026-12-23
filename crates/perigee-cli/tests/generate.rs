@@ -824,6 +824,54 @@ fn invalid_module_descriptors_are_rejected_with_details() {
 }
 
 #[test]
+fn a_module_publishes_methods_on_its_own_required_handles_only() {
+    let root = echo_plugin("mod-receiver");
+    let handle = |provider: &str, required: bool| json!({ "type": "handle", "provider": provider, "resource": "table", "required": required });
+    let own = handle("@acme/echo", true);
+    for (receiver, args, expected) in [
+        ("table", json!({ "table": own }), None),
+        (
+            "rows",
+            json!({ "table": own }),
+            Some("isn't one of its arguments"),
+        ),
+        (
+            "by",
+            json!({ "table": own, "by": "string" }),
+            Some("must be a handle"),
+        ),
+        (
+            "table",
+            json!({ "table": handle("@acme/echo", false) }),
+            Some("must be required"),
+        ),
+        (
+            "table",
+            json!({ "table": handle("@acme/other", true) }),
+            Some("@acme/other, which alone can add methods"),
+        ),
+    ] {
+        let module = json!({
+            "module": "@acme/echo",
+            "version": "1.0",
+            "ops": [{ "id": 1, "name": "sort", "mode": "sync", "receiver": receiver, "args": args }],
+        });
+        write(&root.join("schema/modules/echo.json"), &module.to_string());
+        let result = generate("--plugin", &root);
+        match expected {
+            None => {
+                result.expect("its own handle");
+                fs::remove_dir_all(root.join("generated")).expect("clean");
+            }
+            Some(expected) => {
+                let error = result.expect_err(expected);
+                assert!(error.contains(expected), "{error}");
+            }
+        }
+    }
+}
+
+#[test]
 fn duplicate_modules_across_files_name_both_files() {
     let root = echo_plugin("mod-twice");
     write(&root.join("schema/modules/other.json"), ECHO_MODULE);
@@ -1565,6 +1613,7 @@ fn module_grants_and_typed_handles_compile_validate_and_typecheck_across_plugins
                     "id": 2,
                     "name": "play",
                     "mode": "sync",
+                    "receiver": "session",
                     "args": {
                         "session": { "type": "handle", "provider": "@example/player", "resource": "session" },
                         "backup": { "type": "handle", "provider": "@example/player", "resource": "session", "optional": true }
@@ -1601,6 +1650,27 @@ fn module_grants_and_typed_handles_compile_validate_and_typecheck_across_plugins
                     "result": { "record": {
                         "session": { "type": "handle", "provider": "@example/player", "resource": "session" }
                     } }
+                },
+                {
+                    "id": 7,
+                    "name": "seek",
+                    "mode": "async",
+                    "receiver": "session",
+                    "args": {
+                        "session": { "type": "handle", "provider": "@example/player", "resource": "session" },
+                        "to": "int"
+                    },
+                    "result": "int"
+                },
+                {
+                    "id": 8,
+                    "name": "events",
+                    "mode": "ordered",
+                    "receiver": "session",
+                    "args": {
+                        "session": { "type": "handle", "provider": "@example/player", "resource": "session" }
+                    },
+                    "result": "string"
                 }
             ]
         })
@@ -1708,7 +1778,7 @@ mod video_mod;
 use std::collections::BTreeMap;
 use player_mod::{{ModuleValue, PlayerAdapter, PlayerModule, decode_handle, encode_handle}};
 use player_mod::{{Pending, Stream}};
-use player_mod::player::{{
+use player_mod::player::{{EventsArgs, EventsResult, SeekArgs, SeekResult, 
     OpenArgs, OpenLaterResult, OpenResult, OpenedResult, PlayArgs, PlayResult, SessionsResult,
 }};
 use perigee_types::schema::Kind;
@@ -1742,11 +1812,20 @@ impl PlayerModule for FakePlayer {{
     fn opened(&mut self, _cx: &mut perigee_sdk::Call<'_>, _args: ()) -> Result<Stream<OpenedResult>, ModuleFault> {{
         Err(ModuleFault::internal("unused"))
     }}
+    fn seek(&mut self, _cx: &mut perigee_sdk::Call<'_>, _args: SeekArgs) -> Result<Pending<SeekResult>, ModuleFault> {{
+        Err(ModuleFault::internal("unused"))
+    }}
+    fn events(&mut self, _cx: &mut perigee_sdk::Call<'_>, _args: EventsArgs) -> Result<Stream<EventsResult>, ModuleFault> {{
+        Err(ModuleFault::internal("unused"))
+    }}
 }}
 
 fn main() {{
     let mod_spec = player_mod::spec_player();
     assert_eq!(mod_spec.grants, vec!["media.play".to_owned()]);
+    let receiver = mod_spec.ops[1].receiver.as_ref().expect("play is a method");
+    assert_eq!((receiver.arg.as_str(), receiver.resource.as_str()), ("session", "session"));
+    assert!(mod_spec.ops[0].receiver.is_none());
 
     let comp_spec = video_mod::video_view::spec();
     assert_eq!(comp_spec.grants, vec![std::borrow::Cow::Borrowed("media.play")]);
@@ -1872,6 +1951,17 @@ local video = require("@other/video")
 return function()
 	local session = player.open({ url = "https://example.invalid/a.mp4" })
 	local res = player.play({ session = session })
+	local also = session:play()
+	local _active: player.Handle_example_player_session = session:play({ backup = also.active }).active
+	ui.spawn(function()
+		local _at: number = ui.await(session:seek({ to = 5 }))
+	end)
+	session:events(function(name: string)
+		print(name)
+	end)
+	-- Another module knows the handle without its methods.
+	local plain: { read __perigee_handle_kind: "@example/player:session" } = session
+	player.play({ session = plain })
 	return ui.View({
 		video.VideoView({ session = res.active }),
 		video.VideoView({
@@ -1930,6 +2020,58 @@ local _player = require("@example/player")
 local video = require("@other/video")
 return function()
 	return ui.View({ video.VideoView({}) })
+end
+"#,
+        ),
+        (
+            "a method nobody published",
+            r#"--!strict
+local ui = require("@perigee/std")
+local player = require("@example/player")
+local _video = require("@other/video")
+return function()
+	local session = player.open({ url = "https://example.invalid/a.mp4" })
+	session:rewind()
+	return ui.View({})
+end
+"#,
+        ),
+        (
+            "a method without a required argument",
+            r#"--!strict
+local ui = require("@perigee/std")
+local player = require("@example/player")
+local _video = require("@other/video")
+return function()
+	local session = player.open({ url = "https://example.invalid/a.mp4" })
+	session:seek({})
+	return ui.View({})
+end
+"#,
+        ),
+        (
+            "a method with a wrong argument",
+            r#"--!strict
+local ui = require("@perigee/std")
+local player = require("@example/player")
+local _video = require("@other/video")
+return function()
+	local session = player.open({ url = "https://example.invalid/a.mp4" })
+	session:seek({ to = "end" })
+	return ui.View({})
+end
+"#,
+        ),
+        (
+            "a method of another kind",
+            r#"--!strict
+local ui = require("@perigee/std")
+local player = require("@example/player")
+local _video = require("@other/video")
+return function()
+	local session = player.open({ url = "https://example.invalid/a.mp4" })
+	player.open_other():play()
+	return ui.View({})
 end
 "#,
         ),
