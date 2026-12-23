@@ -76,11 +76,67 @@ class ViewShapedText(
  * Thread-safe bounded LRU cache handing shaped [StaticLayout] / [BoringLayout] instances from the
  * engine thread to [PerigeeTextView.onDraw] on the UI thread so text is shaped once, not twice.
  */
-class ViewTextLayoutCache(maxEntries: Int = MAX_CACHED_LAYOUTS) {
+class ViewTextLayoutCache(
+    maxEntries: Int = MAX_CACHED_LAYOUTS,
+    maxBytes: Int = 1024 * 1024,
+) {
     private val lock = Any()
-    private val definite = lruMap<ViewTextLayoutKey, ViewShapedText>(maxEntries)
-    private val natural = lruMap<ViewNaturalTextKey, ViewShapedText>(maxEntries)
-    private val minWidth = lruMap<ViewNaturalTextKey, TextMetrics>(maxEntries / 2)
+    private val budget = maxBytes.coerceAtLeast(0).toLong()
+    // Give each lookup mode its own share so a stream of measurements cannot flush draw layouts.
+    private val definite = WeightedLru<ViewTextLayoutKey, ViewShapedText>(maxEntries, budget / 2) { key, entry ->
+        estimate(key.spans, entry.metrics, true)
+    }
+    private val natural = WeightedLru<ViewNaturalTextKey, ViewShapedText>(maxEntries, budget * 3 / 8) { key, entry ->
+        estimate(key.spans, entry.metrics, true)
+    }
+    private val minWidth = WeightedLru<ViewNaturalTextKey, TextMetrics>(maxEntries / 2, budget / 8) { key, metrics ->
+        estimate(key.spans, metrics, false)
+    }
+    internal val estimatedBytes: Long get() = synchronized(lock) { definite.bytes + natural.bytes + minWidth.bytes }
+
+    // Estimates include keys, metrics arrays, UTF-16 text, spans and per-line layout storage.
+    // Android does not expose the retained size of Layout or its native backing objects.
+    private fun estimate(spans: List<TextSpan>, metrics: TextMetrics, shaped: Boolean): Long {
+        var bytes = if (shaped) 768L + 64L * metrics.lines.coerceAtLeast(0) else 192L
+        bytes += 4L * (metrics.baselines.size.toLong() + metrics.lineEnds.size)
+        for (span in spans) bytes += 96L + (if (shaped) 4L else 2L) * span.text.length
+        return bytes
+    }
+
+    private class WeightedLru<K, V>(
+        private val limit: Int,
+        private val budget: Long,
+        private val weight: (K, V) -> Long,
+    ) {
+        private class Entry<V>(val value: V, val bytes: Long)
+        private val entries = LinkedHashMap<K, Entry<V>>(128, 0.75f, true)
+        var bytes = 0L
+            private set
+        val size: Int get() = entries.size
+        operator fun get(key: K): V? = entries[key]?.value
+
+        operator fun set(key: K, value: V) {
+            val charge = weight(key, value)
+            if (limit <= 0 || charge > budget) {
+                bytes -= entries.remove(key)?.bytes ?: 0L
+                return
+            }
+            val old = entries.put(key, Entry(value, charge))
+            bytes += charge - (old?.bytes ?: 0L)
+            if (bytes > budget || size > limit) {
+                val oldest = entries.values.iterator()
+                while (bytes > budget || size > limit) {
+                    bytes -= oldest.next().bytes
+                    oldest.remove()
+                }
+            }
+        }
+
+        fun clear() {
+            entries.clear()
+            bytes = 0L
+        }
+    }
 
     fun putDefinite(key: ViewTextLayoutKey, entry: ViewShapedText) {
         val normalized = key.copy(spans = stripSpanColors(key.spans))
@@ -184,11 +240,8 @@ class ViewTextLayoutCache(maxEntries: Int = MAX_CACHED_LAYOUTS) {
     val naturalSize: Int get() = synchronized(lock) { natural.size }
 
     companion object {
-        const val MAX_CACHED_LAYOUTS: Int = 2048
+        const val MAX_CACHED_LAYOUTS: Int = 768
 
-        private fun <K, V> lruMap(maxEntries: Int) = object : LinkedHashMap<K, V>(128, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>): Boolean = size > maxEntries
-        }
     }
 }
 

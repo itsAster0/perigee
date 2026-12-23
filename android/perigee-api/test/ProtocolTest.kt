@@ -7,6 +7,17 @@ import kotlin.test.assertTrue
 
 /** The same bytes mean the same thing here as in Rust. */
 class ProtocolTest {
+    @Test
+    fun `repeated records preserve nested order and non ASCII keys`() {
+        val rows = List(200) { i ->
+            linkedMapOf("z" to i, "é" to "🙂", "a" to linkedMapOf("y" to null, "b" to i))
+        }
+        val ordered = rows.mapIndexed { i, _ ->
+            linkedMapOf("a" to linkedMapOf("b" to i, "y" to null), "z" to i, "é" to "🙂")
+        }
+        assertTrue(Protocol.encodeData(ordered).contentEquals(Protocol.encodeData(rows)))
+    }
+
     private val all = Json.vectors("messages.json")
 
     private fun good(type: String) = all.filter { it["type"] == type && "value" in it }

@@ -173,6 +173,7 @@ host, since capacity is already divided.
 | Engine | 1 MiB queued data, 16 separate control slots | Preserve persistent disposal and cancellation flags even when full |
 | Engine repair | One in flight per surface, 2 MiB shared wire buffers | Keep a dirty marker while waiting, route oversized repair to native recovery |
 | Engine text cache | 1,024 entries or 2 MiB estimated retention | Evict obsolete metric generations then least recently used entries |
+| Android text layout cache | 768 fixed-width, 768 natural-width and 384 minimum-width entries, or 1 MiB estimated in all | Evict the least recently used entry, skip results larger than their share |
 | Native view pools & text shaping | Bounded per-control `recycleLimit`; port-owned idle-expiring shaping workers (capped at 5) | Discard excess detached views; clear pools on surface clear and shut down workers on port close or idle timeout |
 | Worker pool | Four shared running jobs, two per plugin | Bound queued requests and results by count and bytes, charge until actual return |
 

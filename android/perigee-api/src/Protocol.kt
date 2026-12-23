@@ -569,6 +569,12 @@ private class Reader(val input: ByteBuffer) {
 }
 
 private class Writer(initialCapacity: Int = 1024) {
+    // Sibling records can reuse these arrays. A nested record needs its own while sorting.
+    private class Fields(size: Int) {
+        val keys = Array(size) { "" }
+        val values = arrayOfNulls<Any>(size)
+    }
+    private var spareFields: Fields? = null
     private var out = ByteBuffer.allocate(initialCapacity).order(ByteOrder.LITTLE_ENDIAN)
 
     private fun room(count: Int): ByteBuffer {
@@ -806,7 +812,17 @@ private class Writer(initialCapacity: Int = 1024) {
                 if (value.size > budget.remainingEntries()) fail(Malformed.TooLarge, "data has too many entries")
                 u8(4)
                 i32(value.size)
-                value.forEach { data(it, depth + 1, budget) }
+                val start = out.position()
+                var seen = 0
+                for (item in value) {
+                    data(item, depth + 1, budget)
+                    if (++seen == 8 && value.size >= 32) {
+                        // Sample the first few elements. A size hint must never reject valid data.
+                        val average = (out.position() - start + 7) / 8
+                        val estimate = average.toLong() * (value.size - seen) * 9 / 8
+                        room(minOf(estimate, 256L * 1024, (MAX_MESSAGE - out.position()).toLong()).toInt())
+                    }
+                }
             }
             is Map<*, *> -> {
                 if (depth >= MAX_DATA_DEPTH) fail(Malformed.TooLarge, "data nested too deep")
@@ -838,8 +854,10 @@ private class Writer(initialCapacity: Int = 1024) {
                         data(field, depth + 1, budget)
                     }
                 } else {
-                    val keys = Array(size) { "" }
-                    val vals = arrayOfNulls<Any>(size)
+                    val fields = spareFields?.takeIf { it.keys.size >= size } ?: Fields(size)
+                    spareFields = null
+                    val keys = fields.keys
+                    val vals = fields.values
                     var idx = 0
                     for ((rawKey, field) in value) {
                         val key = rawKey as? String ?: fail(Malformed.UnknownTag, "keys must be strings")
@@ -863,7 +881,10 @@ private class Writer(initialCapacity: Int = 1024) {
                     for (i in 0 until size) {
                         string(keys[i], budget)
                         data(vals[i], depth + 1, budget)
+                        vals[i] = null
+                        keys[i] = ""
                     }
+                    if (size <= 16) spareFields = fields
                 }
             }
             else -> fail(Malformed.UnknownTag, "${value::class} can't cross to the scripts")

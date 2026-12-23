@@ -56,6 +56,28 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class ViewRendererTest {
+    @Test
+    fun byte_budget_evicts_cold_text_and_rejects_oversized_entries() {
+        val cache = ViewTextLayoutCache(maxEntries = 100, maxBytes = 4096)
+        fun key(text: String) = ViewTextLayoutKey(1, listOf(TextSpan(text)), TextRecipe(TypeRole.Body), false, 1, false, 300)
+        val entry = ViewShapedText(null, dev.perigee.api.TextMetrics(300, 24, floatArrayOf(18f), intArrayOf(2), 1, false), true, true)
+        cache.putDefinite(key("a"), entry)
+        cache.putDefinite(key("b"), entry)
+        val used = cache.estimatedBytes
+        cache.putDefinite(key("b"), entry)
+        assertEquals(used, cache.estimatedBytes)
+        assertNotNull(cache.lookup(key("a")))
+        cache.putDefinite(key("c"), entry)
+        assertNull(cache.lookup(key("b")))
+        val huge = key("x".repeat(4096))
+        cache.putDefinite(huge, entry)
+        assertNull(cache.lookup(huge))
+        assertNotNull(cache.lookup(key("a")))
+        assertTrue(cache.estimatedBytes in 1L..4096L)
+        cache.clear()
+        assertEquals(0L, cache.estimatedBytes)
+    }
+
     private fun fullChoices(): List<ComponentChoice> = listOf(
         ComponentChoice("@perigee/button", ViewBuiltinsPlugin.BUTTON),
         ComponentChoice("@perigee/scroll", ViewBuiltinsPlugin.SCROLL),
