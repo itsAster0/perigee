@@ -270,7 +270,10 @@ local function For(props: {
 		end
 		local found = 0
 		for at = 1, count do
-			if not rawequal(items[at], shown[at]) then
+			if
+				not rawequal(shown[at], items[at])
+				and not signals.same_item(shown[at], items[at])
+			then
 				found += 1
 				moved[found] = at
 			end
@@ -335,7 +338,10 @@ local function For(props: {
 				local name = keys[at]
 				local item = items[at]
 				local row = kept[name]
-				if not rawequal(row.item, item) then
+				if
+					not rawequal(row.item, item)
+					and not signals.same_item(row.item, item)
+				then
 					row.item = item
 					row.set(item)
 					rebind(row.scope)
@@ -360,7 +366,10 @@ local function For(props: {
 				slot.entering = started
 				row = { scope = inner, slot = slot, item = item, set = set }
 				kept[name] = row
-			elseif not rawequal(row.item, item) then
+			elseif
+				not rawequal(row.item, item)
+				and not signals.same_item(row.item, item)
+			then
 				row.item = item
 				row.set(item)
 				rebind(row.scope)

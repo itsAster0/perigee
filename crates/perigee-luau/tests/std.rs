@@ -682,6 +682,72 @@ fn keyed_for_sees_a_new_key_at_the_same_length() {
     assert_eq!(rows(&screen), "A B2 C log ");
 }
 
+const COPIED_ROWS: &str = "local tags = { 'x' }
+        local function copy(title, more)
+            local row = { id = 'a', title = title }
+            for name, value in more or {} do row[name] = value end
+            return row
+        end
+        local items, set = ui.signal({ table.freeze(copy('A')) })
+        local shown, show = ui.signal('')
+        local runs = 0
+        local function step(label, row)
+            return ui.Button({ label = label, on_press = function() set({ row() }) end })
+        end
+        return ui.View({
+            ui.For({
+                each = items,
+                key = function(item) return item.id end,
+                render = function(item)
+                    return ui.Text({ text = function()
+                        runs += 1
+                        local row = item()
+                        return row.title .. (if row.tags then row.tags[1] else '')
+                    end })
+                end,
+            }),
+            ui.Text({ text = function() return 'log ' .. shown() end }),
+            step('copy', function() return table.freeze(copy('A')) end),
+            step('edit', function() return table.freeze(copy('B')) end),
+            step('extra', function() return table.freeze(copy('A', { due = 1 })) end),
+            step('open', function() return copy('A') end),
+            step('nested', function() return table.freeze(copy('A', { tags = tags })) end),
+            ui.Button({ label = 'retag', on_press = function() tags[1] = 'y' end }),
+            ui.Button({ label = 'count', on_press = function() show(tostring(runs)) runs = 0 end }),
+        })";
+
+#[test]
+fn a_frozen_copy_of_a_row_is_the_same_row() {
+    let mut screen = Screen::of(COPIED_ROWS);
+    screen.press("count");
+    let mut runs = |step: &str| {
+        let ops = screen.press(step);
+        screen.press("count");
+        (ops.len(), rows(&screen))
+    };
+    assert_eq!(runs("copy"), (0, "A log 0".to_owned()));
+    assert_eq!(runs("edit").1, "B log 1");
+    assert_eq!(runs("copy").1, "A log 1");
+    // One more field, then one fewer.
+    assert_eq!(runs("extra").1, "A log 1");
+    assert_eq!(runs("copy").1, "A log 1");
+}
+
+#[test]
+fn a_row_that_could_have_changed_is_another_row() {
+    let mut screen = Screen::of(COPIED_ROWS);
+    screen.press("open");
+    screen.press("count");
+    screen.press("open");
+    screen.press("count");
+    assert_eq!(rows(&screen), "A log 1");
+    screen.press("nested");
+    assert_eq!(rows(&screen), "Ax log 1");
+    screen.press("retag");
+    screen.press("nested");
+    assert_eq!(rows(&screen), "Ay log 1");
+}
+
 #[test]
 fn bad_lists_change_nothing() {
     let mut screen = Screen::of(COUNTED_ROWS);

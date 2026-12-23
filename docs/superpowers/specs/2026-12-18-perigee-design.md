@@ -586,6 +586,8 @@ test vectors remain readable build inputs.
   duplicate keys. Pass `render` a live getter per key. Keep it on moves and replacements,
   and dispose its owner on removal. Reusing a cell resets item-local state and listeners
   and advances its binding generation before exposing the new item.
+- A row keeps its item when the new one is a frozen copy with the same strings, numbers and
+  booleans, as module calls return. A copy that isn't frozen or holds other values is a new item.
 - The first visible item and its offset stay put through inserts, image loads and height
   corrections. A focused editor is pinned.
 

@@ -729,7 +729,10 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 	local function acquire_cell(key: RowKey, item: T): MutableCell<T>
 		local existing = active_cells_by_key[key]
 		if existing then
-			if not rawequal(existing.item_value, item) then
+			if
+				not rawequal(existing.item_value, item)
+				and not signals.same_item(existing.item_value, item)
+			then
 				existing.item_value = item
 				if existing.item_set then
 					existing.item_set(item)

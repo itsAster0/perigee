@@ -189,6 +189,31 @@ local function same(a: any, b: any): boolean
 	return false
 end
 
+local PLAIN: { [string]: true } = { string = true, number = true, boolean = true }
+
+-- Whether a list shows the same for two items that aren't the same value. A module call returns new tables every time, so
+-- two frozen tables of equal plain values count as one item. Anything that could change later, such
+-- as a table that isn't frozen, a nested table or a function, counts as another item.
+local function same_item(old: any, new: any): boolean
+	if type(old) ~= "table" or type(new) ~= "table" then
+		return false
+	end
+	if not (table.isfrozen(old) and table.isfrozen(new)) or getmetatable(old) or getmetatable(new) then
+		return false
+	end
+	local extra = 0
+	for field, value in next, new do
+		if not PLAIN[type(value)] or rawget(old, field) ~= value then
+			return false
+		end
+		extra += 1
+	end
+	for _ in next, old do
+		extra -= 1
+	end
+	return extra == 0
+end
+
 -- Returns the getter and the setter.
 local function signal<T>(initial: T): (() -> T, (T) -> ())
 	local source: Source = { value = initial, version = 0 }
@@ -610,6 +635,7 @@ return {
 	batch = batch,
 	untrack = untrack,
 	schedule = schedule,
+	same_item = same_item,
 	bind = bind,
 	bind_prop_initial = bind_prop_initial,
 	flush = flush,
