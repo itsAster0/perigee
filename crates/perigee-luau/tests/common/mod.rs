@@ -11,7 +11,7 @@ use perigee_luau::LuauFactory;
 use perigee_sdk::Interests;
 use perigee_sdk::limits::Pool;
 use perigee_test::{ManualClock, Mirror};
-use perigee_types::error::Diagnostic;
+use perigee_types::error::{Diagnostic, FaultCode};
 use perigee_types::pack::Program;
 use perigee_types::schema::ComponentTable;
 use perigee_types::wire::{Changes, NodeRecord, Op};
@@ -49,6 +49,7 @@ struct Timers {
     last: u64,
     /// By when they are due, then by their number.
     waiting: BTreeMap<(u64, u64), OwnerId>,
+    refused: bool,
 }
 
 struct Turn<'a, 'b> {
@@ -107,6 +108,9 @@ impl Host for Turn<'_, '_> {
         _: bool,
     ) -> Result<TaskId, HostError> {
         let timers = &mut self.notes.timers;
+        if timers.refused {
+            return Err(HostError::new(FaultCode::Limit, "no timer is free"));
+        }
         timers.last += 1;
         let due = timers.now_ms + delay_ms;
         timers.waiting.insert((due, timers.last), owner);
@@ -260,6 +264,11 @@ impl Screen {
 
     pub fn dispatch(&mut self, input: &ScriptInput) -> Result<Changes, VmFault> {
         self.turn(|vm, host| vm.dispatch(input, host))
+    }
+
+    /// From now on no timer is given out, as when the app has too many.
+    pub fn refuse_timers(&mut self) {
+        self.notes.timers.refused = true;
     }
 
     /// Lets time pass and completes each timer in its own turn.

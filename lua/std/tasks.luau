@@ -51,6 +51,8 @@ type TaskRecord = {
 	active_token: number?,
 	active_pending: PendingRecord?,
 	fn: () -> (),
+	-- Called when the task is closed before it ended by itself.
+	on_closed: (() -> ())?,
 	-- While spans are measured: how long it has waited, and since when it waits now.
 	waited_us: number,
 	yielded_us: number?,
@@ -112,6 +114,11 @@ local function close_task(task: TaskRecord)
 	detach_task(task)
 	if coroutine.status(task.thread) == "suspended" then
 		coroutine.close(task.thread)
+	end
+	local on_closed = task.on_closed
+	if on_closed then
+		task.on_closed = nil
+		on_closed()
 	end
 end
 
@@ -518,7 +525,7 @@ local function resolve_spawn_scope(options: SpawnOptions?): Scope
 	return captured
 end
 
-local function spawn(fn: () -> (), options: SpawnOptions?): TaskHandle
+local function start_task(fn: () -> (), options: SpawnOptions?, on_closed: (() -> ())?): TaskHandle
 	local scope = resolve_spawn_scope(options)
 	if type(fn) ~= "function" then
 		owner.raise("invalid_argument", `spawn expects a function, received {type(fn)}`)
@@ -531,6 +538,7 @@ local function spawn(fn: () -> (), options: SpawnOptions?): TaskHandle
 		active_token = nil,
 		active_pending = nil,
 		fn = fn,
+		on_closed = on_closed,
 		waited_us = 0,
 		others_cpu_us = 0,
 	}
@@ -547,6 +555,16 @@ local function spawn(fn: () -> (), options: SpawnOptions?): TaskHandle
 			return task.done
 		end,
 	})
+end
+
+local function spawn(fn: () -> (), options: SpawnOptions?): TaskHandle
+	return start_task(fn, options)
+end
+
+-- A task ends without an error when what it awaits is cancelled, or its scope ends. `on_closed`
+-- hears of that. It isn't called after `fn` returned or failed.
+local function spawn_watched(fn: () -> (), on_closed: () -> ()): TaskHandle
+	return start_task(fn, nil, on_closed)
 end
 
 local function spawn_in(scope: ScopeHandle, fn: () -> ()): TaskHandle
@@ -749,6 +767,7 @@ return {
 	deferred = deferred,
 	spawn = spawn,
 	spawn_in = spawn_in,
+	spawn_watched = spawn_watched,
 	current_scope = current_scope,
 	await = await,
 	sleep = sleep,

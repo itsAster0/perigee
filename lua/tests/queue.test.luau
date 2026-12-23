@@ -379,6 +379,8 @@ function cases.lanes_halve_and_recover_one_by_one()
 			assert(q.slow())
 			q.cancel_all()
 			same(q.lanes(), 10)
+			assert(not q.slow(), "what was slow before doesn't count")
+			same(#q.inspect().recent_ms, 0)
 		end,
 	}
 end
@@ -433,6 +435,56 @@ function cases.remembers_what_succeeded()
 			end
 			assert(not r.q.succeeded_within("a", 1e9), "the oldest is forgotten")
 			assert(r.q.succeeded_within(4, 0))
+		end,
+	}
+end
+
+function cases.never_forgets_the_newest_success()
+	local steps = {}
+	for remember = 1, 8 do
+		table.insert(steps, function()
+			local r = rig({ remember = remember })
+			for at = 1, 20 do
+				r.run(at, 0)
+				assert(r.q.succeeded_within(at, 0), `{remember} forgot {at}`)
+			end
+			assert(not r.q.succeeded_within(1, 1e9))
+		end)
+	end
+	table.insert(steps, function()
+		local r = rig({ remember = 0 })
+		r.run("a", 0)
+		assert(not r.q.succeeded_within("a", 1e9))
+	end)
+	return steps
+end
+
+-- What a run waits for may end without a result. That closes the run's task.
+function cases.a_run_ends_when_what_it_waits_for_is_cancelled()
+	local r = rig()
+	local request
+	return {
+		function()
+			ui.spawn(function()
+				local _, failure = pcall(function()
+					return ui.await(r.q.run({
+						key = "a",
+						work = function()
+							request = ui.sleep(1e6)
+							ui.await(request)
+							return nil
+						end,
+					}))
+				end)
+				table.insert(r.log, `a {failure.code}`)
+			end)
+			r.wait("next", 0)
+			same(r.take(), { "started:a", "queued:next" })
+			request.cancel()
+			same(r.take(), {
+				"failed:a", "a cancelled", "started:next", "succeeded:next", "next done",
+			})
+			same(#r.q.inspect().running, 0)
 		end,
 	}
 end

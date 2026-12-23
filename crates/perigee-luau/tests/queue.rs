@@ -89,3 +89,44 @@ fn a_drop_that_nobody_handles_keeps_its_code() {
     let fault = screen.advance(11).expect_err("nothing catches it");
     assert_eq!(fault.fault.code.name(), "dropped");
 }
+
+#[test]
+fn a_run_that_should_be_gone_takes_no_place_from_a_new_one() {
+    let mut screen = Screen::of(
+        r#"
+        local queue = require("@perigee/queue")
+        local q = queue.create({ lanes = { start = 1 }, drop_after_ms = 10, max_waiting = 1 })
+        local log, set_log = ui.signal("")
+        local function run(key)
+            ui.spawn(function()
+                local _, failure = pcall(function()
+                    return ui.await(q.run({ key = key, work = function() ui.await(ui.sleep(1e6)) end }))
+                end)
+                set_log(`{ui.untrack(log)}{key} {failure.code} `)
+            end)
+        end
+        return ui.View({
+            ui.Button({ label = "busy", on_press = function() run("busy") end }),
+            ui.Button({ label = "old", on_press = function() run("old") end }),
+            ui.Button({ label = "new", on_press = function() run("new") end }),
+            ui.Text({ text = log }),
+        })
+        "#,
+    );
+    screen.press("busy");
+    // Without a timer the old run stays until something else happens.
+    screen.refuse_timers();
+    screen.press("old");
+    screen.press("new");
+    assert_eq!(
+        screen.texts().pop().as_deref(),
+        Some("new limit "),
+        "the old run may still wait"
+    );
+    screen.advance(11).expect("no fault");
+    screen.press("new");
+    assert_eq!(
+        screen.texts().pop().as_deref(),
+        Some("new limit old dropped ")
+    );
+}

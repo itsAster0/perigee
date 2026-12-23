@@ -133,7 +133,8 @@ export type Queue = {
 	-- Turns a tag on for a group until the scope ends or the result is called.
 	read mark: (group: string, tag: string) -> () -> (),
 	read succeeded_within: (key: Key, ms: number) -> boolean,
-	-- Stops every run, forgets what succeeded and starts from `lanes.start` again.
+	-- Stops every run, forgets what succeeded and how long it took, and starts from `lanes.start`
+	-- again.
 	read cancel_all: () -> (),
 	read configure: (changes: Changes) -> (),
 	-- These follow changes when they are read in a getter, computed or effect.
@@ -314,7 +315,9 @@ local function create(changes: Changes?): Queue
 	local next_id = 1
 	-- How often each tag was turned on, by group.
 	local marks: { [string]: { [string]: number } } = {}
-	local succeeded: { [Key]: number } = {}
+	-- `order` tells apart what ended in the same millisecond.
+	local succeeded: { [Key]: { at: number, order: number } } = {}
+	local next_order = 1
 	local remembered = 0
 	local recent: { number } = {}
 	local limit_start = config.lanes.start
@@ -497,12 +500,14 @@ local function create(changes: Changes?): Queue
 			table.insert(keys, key)
 		end
 		table.sort(keys, function(a, b)
-			return succeeded[a] > succeeded[b]
+			return succeeded[a].order > succeeded[b].order
 		end)
-		for at = math.floor(config.remember * 0.75) + 1, #keys do
+		-- Rounded up, so the newest one stays however few are kept.
+		local kept = math.ceil(config.remember * 0.75)
+		for at = kept + 1, #keys do
 			succeeded[keys[at]] = nil
 		end
-		remembered = math.min(#keys, math.floor(config.remember * 0.75))
+		remembered = math.min(#keys, kept)
 	end
 
 	-- Hands the result to every caller. The run is over before any of them continues.
@@ -539,7 +544,8 @@ local function create(changes: Changes?): Queue
 			if succeeded[run.key] == nil then
 				remembered += 1
 			end
-			succeeded[run.key] = now
+			succeeded[run.key] = { at = now, order = next_order }
+			next_order += 1
 			if remembered > config.remember then
 				forget_oldest()
 			end
@@ -575,9 +581,12 @@ local function create(changes: Changes?): Queue
 			if run.state ~= "running" then
 				return
 			end
-			local task = tasks.spawn(function()
+			local task = tasks.spawn_watched(function()
 				local ok, result = pcall(run.work)
 				finish(run, ok, result)
+			end, function()
+				local message = "what the run waited for was cancelled"
+				finish(run, false, owner.new_failure("cancelled", "task", message, true))
 			end)
 			if run.state == "running" then
 				run.task = task
@@ -713,8 +722,16 @@ local function create(changes: Changes?): Queue
 		local protect = work.protect == true
 		local lane = work.lane ~= false
 
+		local function is_full(): boolean
+			return runs[key] == nil and lane and busy >= limit and #waiting >= config.max_waiting
+		end
+		if is_full() and config.drop_after_ms > 0 then
+			-- Runs that should be gone may still wait, since a timer can be late or refused.
+			advance()
+			open_scope("queue.run")
+		end
 		local run = runs[key]
-		if not run and lane and busy >= limit and #waiting >= config.max_waiting then
+		if is_full() then
 			owner.raise("limit", `{#waiting} runs are waiting already`)
 		end
 		local now = time()
@@ -873,14 +890,15 @@ local function create(changes: Changes?): Queue
 		mark = mark,
 		succeeded_within = function(key: Key, ms: number): boolean
 			version()
-			local at = succeeded[check_key(key)]
-			return at ~= nil and time() - at <= check_number("ms", ms)
+			local last = succeeded[check_key(key)]
+			return last ~= nil and time() - last.at <= check_number("ms", ms)
 		end,
 		cancel_all = function()
 			open_scope("queue.cancel_all")
 			cancel_runs("every run was cancelled")
 			table.clear(succeeded)
 			remembered = 0
+			table.clear(recent)
 			limit_start = config.lanes.start
 			set_limit(limit_start)
 			advance()
