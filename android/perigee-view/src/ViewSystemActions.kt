@@ -1,5 +1,6 @@
 package dev.perigee.view
 
+import android.Manifest
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.ClipData
@@ -8,6 +9,7 @@ import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.credentials.CreateCredentialException
 import android.credentials.CreateCredentialRequest
 import android.credentials.CreateCredentialResponse
@@ -32,6 +34,7 @@ import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Log
 import android.view.HapticFeedbackConstants
 import android.view.autofill.AutofillManager
 import java.io.File
@@ -267,6 +270,7 @@ class AndroidSystemActions(
     /**
      * Prompts the user to authenticate via platform biometrics or device credential and returns a
      * structured status: `"passed"`, `"cancelled"`, `"no_lock"`, or `"unavailable"`.
+     * The app's manifest must declare `android.permission.USE_BIOMETRIC`.
      */
     fun confirmDeviceOwnerStatus(reason: String): String {
         val keyguard = activity.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
@@ -276,8 +280,14 @@ class AndroidSystemActions(
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return "unavailable"
         }
+        if (activity.checkSelfPermission(Manifest.permission.USE_BIOMETRIC) != PackageManager.PERMISSION_GRANTED) {
+            // Android shows no prompt without it, which looks like a device that can't do it.
+            Log.e("Perigee", "confirm_device_owner needs android.permission.USE_BIOMETRIC in the app's manifest")
+            return "unavailable"
+        }
         val result = AtomicReference("unavailable")
         val latch = CountDownLatch(1)
+        val cancel = CancellationSignal()
         val promptTitle = reason.trim().ifEmpty { "Confirm your identity" }
         activity.runOnUiThread {
             runCatching {
@@ -293,7 +303,6 @@ class AndroidSystemActions(
                     builder.setDeviceCredentialAllowed(true)
                 }
                 val prompt = builder.build()
-                val cancel = CancellationSignal()
                 prompt.authenticate(
                     cancel,
                     activity.mainExecutor,
@@ -310,11 +319,16 @@ class AndroidSystemActions(
                     },
                 )
             }.onFailure {
+                Log.e("Perigee", "confirm_device_owner failed", it)
                 result.set("unavailable")
                 latch.countDown()
             }
         }
-        latch.await(120L, TimeUnit.SECONDS)
+        if (!latch.await(120L, TimeUnit.SECONDS)) {
+            // Nobody waits for the answer any more, so the prompt must not stay.
+            cancel.cancel()
+            return "cancelled"
+        }
         return result.get()
     }
 

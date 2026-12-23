@@ -987,3 +987,13 @@ end
         |call: &RecordedSystemCall| matches!(call, RecordedSystemCall::OpenAppSettings { .. });
     assert!(!mock.recorded_calls().iter().any(opened));
 }
+
+/// Hosts wait two minutes for the person. A call that gives up earlier leaves the prompt behind.
+#[test]
+fn confirm_device_owner_waits_as_long_as_the_prompt() {
+    let spec = perigee_plugin_system::modules::spec_system();
+    for name in ["confirm_device_owner", "confirm_device_owner_status"] {
+        let op = spec.ops.iter().find(|op| op.name == name).unwrap();
+        assert!(spec.effective_timeout_ms(op) > 120_000, "{name}");
+    }
+}

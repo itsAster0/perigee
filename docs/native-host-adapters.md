@@ -189,6 +189,27 @@ without UI get an `unavailable` fault. The call returns before the user changes 
 the status again when `app_state()` becomes `"active"`. Custom hosts add `openAppSettings(page)`.
 `MockSystemActions` records `RecordedSystemCall::OpenAppSettings`.
 
+## Fingerprint, face or screen lock
+
+`confirm_device_owner_status` shows the system's prompt. It needs the `system.auth` grant and a
+declaration in the app. Without the declaration Android shows no prompt.
+
+- Android: add `<uses-permission android:name="android.permission.USE_BIOMETRIC"/>` to the
+  manifest. The user isn't asked for it.
+- iOS: add `NSFaceIDUsageDescription` to `Info.plist`, with the reason that the user reads before
+  the first use of Face ID.
+
+```lua
+local status = ui.await(system.confirm_device_owner_status({ reason = "Open the vault" }))
+```
+
+| Status | Meaning |
+|---|---|
+| `passed` | The user confirmed with a fingerprint, their face or the screen lock |
+| `cancelled` | The user closed the prompt or didn't answer it for two minutes |
+| `no_lock` | The device has no screen lock |
+| `unavailable` | The device can't ask, or the Android permission is missing. The log says which |
+
 ## Device keys
 
 Wrap `AndroidDeviceKeyProvider(context.noBackupFilesDir, alias)` or

@@ -71,6 +71,7 @@
       "id": 5,
       "name": "confirm_device_owner",
       "mode": "async",
+      "timeout_ms": 130000,
       "grants": ["system.auth"],
       "doc": "Prompts the user to verify device ownership via biometric or device credential authentication (Android BiometricPrompt / iOS LocalAuthentication). Returns true if authenticated, or if pass_without_lock is true and the device has no screen lock configured.",
       "args": {
@@ -95,6 +96,7 @@
       "id": 7,
       "name": "confirm_device_owner_status",
       "mode": "async",
+      "timeout_ms": 130000,
       "grants": ["system.auth"],
       "doc": "Prompts the user to verify device ownership and returns a structured status distinguishing authentication success, user cancellation, missing screen lock/passcode, and unavailability.",
       "args": {
